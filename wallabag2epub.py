@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -48,6 +49,11 @@ def _debug_from_env() -> bool:
     """True when ``WALLABAG2EPUB_DEBUG`` is a truthy string (1, on, true, yes)."""
     v = os.environ.get("WALLABAG2EPUB_DEBUG", "").strip().lower()
     return v in ("1", "true", "yes", "on")
+
+
+def _utc_timestamp_iso_z() -> str:
+    """UTC instant as ``YYYY-MM-DDTHH:MM:SSZ`` for pandoc ``--metadata title=…``."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class WallabagApiError(RuntimeError):
@@ -323,6 +329,9 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
     EPUB or drop content). Fragment ``id`` / ``name`` / ``href=\"#…\"`` values are prefixed
     per article so chapters do not share duplicate identifiers (which also breaks splitting).
 
+    Pandoc also uses ``--toc``, ``--toc-depth=1``, ``--split-level=1``, ``--embed-resources``,
+    and ``--metadata title=\"{book_title} from {ISO-8601 UTC}\"``.
+
     Article listing and PATCH use the JSON API (``entries.json``). Requires ``pandoc`` on
     ``PATH`` and ``beautifulsoup4``.
     """
@@ -572,6 +581,10 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
                 html_path.write_bytes(cleaned)
                 html_paths.append(html_path)
 
+            epub_title = "{} from {}".format(
+                self.book_title,
+                _utc_timestamp_iso_z(),
+            )
             cmd = [
                 "pandoc",
                 *[str(p) for p in html_paths],
@@ -584,11 +597,11 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
                 "--standalone",
                 "--file-scope",
                 "--toc",
-                "--toc-depth",
-                "3",
+                "--toc-depth=1",
+                "--metadata",
+                "title={}".format(epub_title),
+                "--split-level=1",
                 "--embed-resources",
-                "-M",
-                "title={}".format(self.book_title),
             ]
             self._dprint("Running:", " ".join(cmd))
             subprocess.run(

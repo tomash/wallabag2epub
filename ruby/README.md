@@ -41,7 +41,9 @@ Equivalent shortcut:
 bundle exec ruby ruby/wallabag2epub_pandoc.rb
 ```
 
-Optional YAML keys for the pandoc flow match the main README: **`epub_output`** or **`epub_filename`**, **`book_title`**, plus **`nb_articles`**, **`starred`**, **`mark_as_read`**.
+Optional YAML keys for the pandoc flow match the main README: **`epub_output`** or **`epub_filename`**, **`book_title`** (used as the first part of the EPUB `dc:title`, which is set to **`{book_title} from {ISO-8601 UTC timestamp}`**), plus **`nb_articles`**, **`starred`**, **`mark_as_read`**.
+
+Pandoc is run with **`--toc`**, **`--toc-depth=1`**, **`--split-level=1`**, and **`--metadata title=…`** as above, plus **`--file-scope`** and **`--embed-resources`**.
 
 ## Environment
 

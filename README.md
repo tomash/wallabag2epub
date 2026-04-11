@@ -58,13 +58,13 @@ merge: true
 
 ## HTML → pandoc merged EPUB (`Wallabag2HtmlPandocEpub`)
 
-For a **single merged EPUB** built from Wallabag’s **`export.xml`** per entry, use **`Wallabag2HtmlPandocEpub`** instead of the default script. The flow is: list unread (or starred) entries via the JSON API → download each article as XML → turn the `<content>` HTML into a small HTML document → sanitize with BeautifulSoup → run **one** **pandoc** invocation over all chapter files (`epub3`, TOC, embedded resources, **`--file-scope`** so each file stays its own chapter).
+For a **single merged EPUB** built from Wallabag’s **`export.xml`** per entry, use **`Wallabag2HtmlPandocEpub`** instead of the default script. The flow is: list unread (or starred) entries via the JSON API → download each article as XML → turn the `<content>` HTML into a small HTML document → sanitize with BeautifulSoup → run **one** **pandoc** invocation over all chapter files (`epub3`, **`--toc`** with **`--toc-depth=1`**, **`--split-level=1`**, **`--metadata title="{book_title} from {ISO-8601 UTC timestamp}"`**, embedded resources, **`--file-scope`** so each file stays its own chapter).
 
 **Why use it**
 
 - **Fewer moving parts than “many EPUBs + merge”:** one pandoc run produces the book; you avoid shipping separate server-generated EPUBs and stitching them unless you need that path.
 - **More control over structure:** pandoc generates a consistent EPUB3 spine and TOC; HTML is cleaned (scripts, navigation, `iframe` / `object` / `embed` removed) and fragment IDs are prefixed per article so duplicate anchors across articles do not break chapters.
-- **Same credentials file:** reuse `wallabag2epub.login`; add optional keys **`epub_output`** (or **`epub_filename`**) and **`book_title`** for the output path and publication title. **`nb_articles`**, **`starred`**, and **`mark_as_read`** behave like the classic exporter.
+- **Same credentials file:** reuse `wallabag2epub.login`; add optional keys **`epub_output`** (or **`epub_filename`**) and **`book_title`** (first part of the EPUB title; the full title is **`{book_title} from {timestamp}`** at export time). **`nb_articles`**, **`starred`**, and **`mark_as_read`** behave like the classic exporter.
 
 **Requirements**
 

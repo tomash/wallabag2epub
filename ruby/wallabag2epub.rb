@@ -482,6 +482,7 @@ module Wallabag2epub
         end
 
         timeout_s = [REQUEST_TIMEOUT_S * [html_paths.length, 1].max, 120.0].max
+        epub_title = "#{@book_title} from #{Time.now.utc.iso8601}"
         cmd = [
           "pandoc",
           *html_paths,
@@ -494,11 +495,11 @@ module Wallabag2epub
           "--standalone",
           "--file-scope",
           "--toc",
-          "--toc-depth",
-          "3",
-          "--embed-resources",
-          "-M",
-          "title=#{@book_title}"
+          "--toc-depth=1",
+          "--metadata",
+          "title=#{epub_title}",
+          "--split-level=1",
+          "--embed-resources"
         ]
         _dprint("Running: #{cmd.shelljoin}")
         _run_pandoc(cmd, timeout_s)

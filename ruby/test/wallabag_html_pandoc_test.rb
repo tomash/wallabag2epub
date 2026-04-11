@@ -156,6 +156,12 @@ module Wallabag2epub
         assert_equal "pandoc", pandoc_cmd[0]
         assert_includes pandoc_cmd, "--file-scope"
         assert_includes pandoc_cmd, "--embed-resources"
+        assert_includes pandoc_cmd, "--toc"
+        assert_includes pandoc_cmd, "--toc-depth=1"
+        assert_includes pandoc_cmd, "--split-level=1"
+        meta = pandoc_cmd.each_cons(2).find { |a, _| a == "--metadata" }
+        refute_nil meta
+        assert_match(/\Atitle=T from /, meta[1])
         assert(pandoc_cmd.any? { |a| a.to_s.end_with?("0000_10.html") })
         assert(pandoc_cmd.any? { |a| a.to_s.end_with?("0001_20.html") })
         assert_equal [10, 20], marked
@@ -219,7 +225,10 @@ if ENV["WALLABAG2EPUB_RUBY_PANDOC_SMOKE"] == "1"
           cmd = [
             "pandoc", p1, p2, "-o", out,
             "--from", "html", "--to", "epub3", "--standalone", "--file-scope",
-            "--toc", "--embed-resources", "-M", "title=Smoke"
+            "--toc", "--toc-depth=1",
+            "--metadata", "title=Smoke",
+            "--split-level=1",
+            "--embed-resources"
           ]
           system({ "LC_ALL" => "C.UTF-8" }, *cmd, exception: true)
           assert File.file?(out)

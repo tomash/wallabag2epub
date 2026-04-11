@@ -150,10 +150,14 @@ class TestHtmlPandocRun:
             }
         }
 
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "out.epub"
-            html_client.epub_output = str(out)
-            result = html_client.run()
+        with patch(
+            "wallabag2epub._utc_timestamp_iso_z",
+            return_value="2026-06-15T10:30:00Z",
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out.epub"
+                html_client.epub_output = str(out)
+                result = html_client.run()
 
         assert result == [str(out.resolve())]
         mock_subprocess.assert_called_once()
@@ -163,6 +167,13 @@ class TestHtmlPandocRun:
         assert any(str(a).endswith("0001_20.html") for a in cmd[1:])
         assert "--file-scope" in cmd
         assert "--embed-resources" in cmd
+        assert "--toc" in cmd
+        assert "--toc-depth=1" in cmd
+        assert "--split-level=1" in cmd
+        meta_i = cmd.index("--metadata")
+        assert cmd[meta_i + 1] == (
+            "title=Test Book from 2026-06-15T10:30:00Z"
+        )
         assert mock_export.call_count == 2
         assert mock_set_read.call_count == 2
 
@@ -260,9 +271,11 @@ def test_pandoc_merges_two_cleaned_html_files(tmp_path):
             "--standalone",
             "--file-scope",
             "--toc",
+            "--toc-depth=1",
+            "--metadata",
+            "title=Smoke from 2000-01-01T00:00:00Z",
+            "--split-level=1",
             "--embed-resources",
-            "-M",
-            "title=Smoke",
         ],
         check=True,
         timeout=60,
