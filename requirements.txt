@@ -1,5 +1,6 @@
 PyYAML
 requests
+beautifulsoup4
 ebooklib
 Pillow>=10.0
 

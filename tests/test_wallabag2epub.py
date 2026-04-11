@@ -49,6 +49,7 @@ def sample_config():
         "extension": "pdf",
         "starred": False,
         "merge": True,
+        "mark_as_read": False,
     }
 
 
@@ -65,6 +66,7 @@ class TestWallabag2EpubInit:
         assert client.starred is True
         assert client.merge is False
         assert client.nb_articles == 5
+        assert client.mark_as_read is True
         assert client.debug is False
         assert isinstance(client._session, requests.Session)
 
@@ -90,6 +92,7 @@ class TestWallabag2EpubInit:
         assert c.starred is True
         assert c.merge is False
         assert c.nb_articles == 20
+        assert c.mark_as_read is True
 
     def test_init_debug_false_when_env_unset(self, monkeypatch):
         monkeypatch.delenv("WALLABAG2EPUB_DEBUG", raising=False)
@@ -151,6 +154,7 @@ class TestFromConfigFile:
             assert client.extension == sample_config["extension"]
             assert client.starred == sample_config["starred"]
             assert client.merge == sample_config["merge"]
+            assert client.mark_as_read is False
         finally:
             Path(path).unlink()
 
@@ -175,6 +179,7 @@ class TestFromConfigFile:
             assert client.extension == "epub"
             assert client.starred is True
             assert client.merge is False
+            assert client.mark_as_read is True
         finally:
             Path(path).unlink()
 
@@ -291,12 +296,11 @@ class TestGetArticles:
         call_args = mock_get.call_args
         assert "api/entries" in call_args[0][0]
         assert call_args[0][0].endswith(".epub")
-        # params passed as second positional arg
-        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1].get("params", {})
+        params = call_args.kwargs["params"]
         assert params["access_token"] == "token123"
         assert params["starred"] == 1
         assert params["perPage"] == 5
-        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+        assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
     @patch.object(requests.Session, "get")
     def test_get_articles_raises_on_missing_embedded(self, mock_get, client):
@@ -328,10 +332,8 @@ class TestExportArticle:
         call_args = mock_get.call_args
         assert "42" in call_args[0][0]
         assert "export.epub" in call_args[0][0]
-        # params passed as second positional arg
-        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
-        assert params == {"access_token": "token123"}
-        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+        assert call_args.kwargs["params"] == {"access_token": "token123"}
+        assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
     @patch.object(requests.Session, "get")
     def test_export_article_raises_on_http_error(self, mock_get, client):
@@ -354,11 +356,13 @@ class TestSetArticleAsRead:
         mock_patch.assert_called_once()
         call_args = mock_patch.call_args
         assert "99" in call_args[0][0]
-        # params passed as second positional arg (data=)
-        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
-        assert params["archive"] == 1
-        assert params["starred"] == 1
-        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+        assert call_args.kwargs["params"] == {"access_token": "token123"}
+        assert call_args.kwargs["headers"] == {
+            "Authorization": "Bearer token123",
+        }
+        assert call_args.kwargs["data"]["archive"] == 1
+        assert call_args.kwargs["data"]["starred"] == 1
+        assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
 
 class TestSanitizeFilename:
@@ -422,3 +426,42 @@ class TestRun:
 
         with pytest.raises(WallabagApiError, match="'id'"):
             client.run()
+
+    @patch.object(Wallabag2Epub, "set_article_as_read")
+    @patch.object(Wallabag2Epub, "export_article")
+    @patch.object(Wallabag2Epub, "get_articles")
+    @patch.object(Wallabag2Epub, "get_token")
+    def test_run_skips_mark_read_when_disabled(
+        self, mock_token, mock_articles, mock_export, mock_set_read
+    ):
+        client = Wallabag2Epub(
+            url="https://wallabag.example.com",
+            user="u",
+            password="p",
+            client_id="c",
+            client_secret="s",
+            extension="epub",
+            nb_articles=5,
+            mark_as_read=False,
+            debug=False,
+        )
+        mock_token.return_value = "token"
+        mock_articles.return_value = {
+            "_embedded": {
+                "items": [
+                    {"id": 1, "title": "Only"},
+                ]
+            }
+        }
+        mock_export.return_value = b"x"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch("builtins.open", create=True) as mock_open:
+                mock_open.return_value.__enter__ = lambda s: s
+                mock_open.return_value.__exit__ = lambda s, *a: None
+                mock_open.return_value.write = MagicMock()
+
+                with patch("os.getcwd", return_value=tmpdir):
+                    client.run()
+
+        mock_set_read.assert_not_called()
