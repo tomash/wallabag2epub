@@ -22,7 +22,7 @@ def _mock_http_response(*, json_data=None, content=b"", status_code=200):
 
 @pytest.fixture
 def client():
-    """Create a Wallabag2Epub instance for testing."""
+    """Create a Wallabag2Epub instance for testing (debug off; avoids noisy stdout)."""
     return Wallabag2Epub(
         url="https://wallabag.example.com",
         user="testuser",
@@ -33,6 +33,7 @@ def client():
         starred=True,
         merge=False,
         nb_articles=5,
+        debug=False,
     )
 
 
@@ -64,6 +65,7 @@ class TestWallabag2EpubInit:
         assert client.starred is True
         assert client.merge is False
         assert client.nb_articles == 5
+        assert client.debug is False
 
     def test_init_strips_trailing_slash_from_url(self):
         c = Wallabag2Epub(
@@ -87,6 +89,42 @@ class TestWallabag2EpubInit:
         assert c.starred is True
         assert c.merge is False
         assert c.nb_articles == 20
+
+    def test_init_debug_false_when_env_unset(self, monkeypatch):
+        monkeypatch.delenv("WALLABAG2EPUB_DEBUG", raising=False)
+        c = Wallabag2Epub(
+            url="https://x.com",
+            user="u",
+            password="p",
+            client_id="c",
+            client_secret="s",
+            debug=None,
+        )
+        assert c.debug is False
+
+    def test_init_debug_from_env_when_debug_none(self, monkeypatch):
+        monkeypatch.setenv("WALLABAG2EPUB_DEBUG", "1")
+        c = Wallabag2Epub(
+            url="https://x.com",
+            user="u",
+            password="p",
+            client_id="c",
+            client_secret="s",
+            debug=None,
+        )
+        assert c.debug is True
+
+    def test_init_explicit_debug_overrides_env(self, monkeypatch):
+        monkeypatch.setenv("WALLABAG2EPUB_DEBUG", "1")
+        c = Wallabag2Epub(
+            url="https://x.com",
+            user="u",
+            password="p",
+            client_id="c",
+            client_secret="s",
+            debug=False,
+        )
+        assert c.debug is False
 
 
 class TestFromConfigFile:
@@ -204,6 +242,36 @@ class TestGetToken:
 
         with pytest.raises(WallabagApiError, match="not valid JSON"):
             client.get_token()
+
+
+class TestDebugPrinting:
+    """Progress and URL logging is gated by debug."""
+
+    @patch("wallabag2epub.requests.get")
+    def test_get_articles_prints_nothing_when_debug_off(self, mock_get, capsys, client):
+        mock_get.return_value = _mock_http_response(
+            json_data={"_embedded": {"items": []}}
+        )
+        client.get_articles("token123")
+        assert capsys.readouterr().out == ""
+
+    @patch("wallabag2epub.requests.get")
+    def test_get_articles_prints_when_debug_on(self, mock_get, capsys):
+        c = Wallabag2Epub(
+            url="https://wallabag.example.com",
+            user="u",
+            password="p",
+            client_id="c",
+            client_secret="s",
+            debug=True,
+        )
+        mock_get.return_value = _mock_http_response(
+            json_data={"_embedded": {"items": []}}
+        )
+        c.get_articles("tok")
+        out = capsys.readouterr().out
+        assert "api/entries" in out
+        assert "wallabag.example.com" in out
 
 
 class TestGetArticles:

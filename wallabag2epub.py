@@ -23,12 +23,22 @@ client_secret: secretcreatedforthisappontheserver
 extension: epub   # default, or 'xml', 'json', 'txt', 'csv', 'pdf', 'epub', 'mobi', 'html'...
 starred: true     # default, or false
 nb_articles: 20   # optional: how many newest articles to export
+
+Set environment variable ``WALLABAG2EPUB_DEBUG`` to ``1``, ``true``, ``yes``, or ``on`` for verbose URL/parameter logging (off by default).
 """
+
+import os
 
 import yaml
 import requests
 
 from epub_merger import EpubMerger
+
+
+def _debug_from_env() -> bool:
+    """True when ``WALLABAG2EPUB_DEBUG`` is a truthy string (1, on, true, yes)."""
+    v = os.environ.get("WALLABAG2EPUB_DEBUG", "").strip().lower()
+    return v in ("1", "true", "yes", "on")
 
 
 class WallabagApiError(RuntimeError):
@@ -53,6 +63,7 @@ class Wallabag2Epub:
         starred: bool = True,
         merge: bool = False,
         nb_articles: int = DEFAULT_NB_ARTICLES,
+        debug: bool | None = None,
     ):
         self.url = url.rstrip("/")
         self.user = user
@@ -63,9 +74,17 @@ class Wallabag2Epub:
         self.starred = starred
         self.merge = merge
         self.nb_articles = nb_articles
+        self.debug = _debug_from_env() if debug is None else debug
+
+    def _dprint(self, *args, **kwargs) -> None:
+        """Print only when debug is enabled (see ``WALLABAG2EPUB_DEBUG`` or ``debug=``)."""
+        if self.debug:
+            print(*args, **kwargs)
 
     @classmethod
-    def from_config_file(cls, path: str = "wallabag2epub.login") -> "Wallabag2Epub":
+    def from_config_file(
+        cls, path: str = "wallabag2epub.login", debug: bool | None = None
+    ) -> "Wallabag2Epub":
         """Create instance from YAML config file."""
         with open(path, "r") as f:
             infocon = yaml.safe_load(f)
@@ -79,6 +98,7 @@ class Wallabag2Epub:
             starred=infocon.get("starred", True),
             merge=infocon.get("merge", False),
             nb_articles=int(infocon.get("nb_articles", cls.DEFAULT_NB_ARTICLES)),
+            debug=debug,
         )
 
     def _auth_params(self) -> dict:
@@ -140,9 +160,9 @@ class Wallabag2Epub:
             "tags": "",
             "since": 0,
         }
-        print(params)
+        self._dprint(params)
         query = "{}/api/entries.{ext}".format(self.url, ext=self.extension)
-        print(query)
+        self._dprint(query)
         r = requests.get(
             query,
             params,
@@ -177,7 +197,7 @@ class Wallabag2Epub:
         query = "{}/api/entries/{entry}/export.{ext}".format(
             self.url, entry=article_id, ext=self.extension
         )
-        print(query)
+        self._dprint(query)
         r = requests.get(
             query,
             {"access_token": token},
@@ -203,7 +223,7 @@ class Wallabag2Epub:
         query = "{}/api/entries/{entry}.{ext}".format(
             self.url, entry=article_id, ext=self.extension
         )
-        print(query)
+        self._dprint(query)
         r = requests.patch(
             query,
             params,
@@ -225,7 +245,7 @@ class Wallabag2Epub:
         Returns:
             List of exported file paths.
         """
-        print("Getting a token…")
+        self._dprint("Getting a token…")
         token = self.get_token()
 
         articles_json = self.get_articles(token)
@@ -238,16 +258,16 @@ class Wallabag2Epub:
                     "Article entry missing required 'id' field: {!r}".format(article)
                 )
             title = article.get("title") or "untitled"
-            print("\n Exporting … ", article["id"], title)
+            self._dprint("\n Exporting … ", article["id"], title)
             content = self.export_article(token, article["id"])
             filename = self._sanitize_filename(title) + "." + self.extension
             with open(filename, "wb") as f:
                 f.write(content)
             exported_files.append(filename)
-            print("Exported ", filename, ", now set article as read")
+            self._dprint("Exported ", filename, ", now set article as read")
             self.set_article_as_read(token, article["id"])
 
-        print(str(self.nb_articles), " articles exported")
+        self._dprint(str(self.nb_articles), " articles exported")
 
         if (
             self.extension == "epub"
@@ -258,7 +278,7 @@ class Wallabag2Epub:
             merged_path = EpubMerger().merge(
                 exported_files, "merged_articles.epub", title="Wallabag Export"
             )
-            print("Merged all articles into", merged_path)
+            self._dprint("Merged all articles into", merged_path)
 
         return exported_files
 
