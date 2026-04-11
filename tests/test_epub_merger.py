@@ -66,6 +66,13 @@ class TestEpubMergerMerge:
         assert result_p.stem.startswith(out.stem + "_")
         assert re.search(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}", result_p.stem)
 
+        merged_book = epub.read_epub(str(result_p), options={"ignore_ncx": True})
+        dc_titles = merged_book.get_metadata("DC", "title")
+        assert dc_titles
+        title_str = dc_titles[0][0]
+        assert "Merged" in title_str
+        assert re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", title_str)
+
     def test_merge_raises_without_ebooklib(self):
         with patch("epub_merger.EBOOKLIB_AVAILABLE", False):
             with pytest.raises(ImportError, match="ebooklib is required"):

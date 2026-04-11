@@ -28,6 +28,8 @@ except ImportError:
 OPF_NS = "http://www.idpf.org/2007/opf"
 CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
 
+IMAGE_DOWNLOAD_TIMEOUT_S = 20
+
 # Base filenames that are not the main article content (covers, TOC pages)
 _AUXILIARY_BASES = frozenset({"CoverPage.xhtml", "Cover2.html", "epub3toc.xhtml"})
 
@@ -113,7 +115,7 @@ def _sanitize_xhtml_text(text: str) -> str:
         return text
 
 
-def _download_url_bytes(url: str, timeout_s: int = 20) -> bytes:
+def _download_url_bytes(url: str, timeout_s: int = IMAGE_DOWNLOAD_TIMEOUT_S) -> bytes:
     # Progress output: show which external URL we are downloading.
     # Keep this in stdout so users can see progress while merge runs.
     print(f"Downloading image: {url}", flush=True)
@@ -126,6 +128,20 @@ def _download_url_bytes(url: str, timeout_s: int = 20) -> bytes:
     )
     with urlopen(req, timeout=timeout_s) as resp:  # nosec - user-controlled URLs
         return resp.read()
+
+
+def _try_download_image_bytes(url: str) -> bytes | None:
+    """Download bytes from ``url``, or return ``None`` on any failure (no placeholder)."""
+    try:
+        return _download_url_bytes(url)
+    except Exception:
+        return None
+
+
+def _unlink_if_temp_epub(candidate: str, original: str) -> None:
+    """Remove ``candidate`` if it differs from ``original`` and exists (temp EPUB fixups)."""
+    if candidate != original and Path(candidate).exists():
+        Path(candidate).unlink(missing_ok=True)
 
 
 def _guess_image_url_from_href(href: str) -> str | None:
@@ -355,11 +371,10 @@ def _fix_epub_missing_manifest(epub_path: str) -> str:
                 # try to download and embed it under the expected internal path.
                 url = _guess_image_url_from_href(href)
                 if url and _looks_like_image_url(url):
-                    try:
-                        embedded_downloads[full] = _download_url_bytes(url)
+                    data = _try_download_image_bytes(url)
+                    if data is not None:
+                        embedded_downloads[full] = data
                         continue
-                    except Exception:
-                        pass
                 ids_to_remove.append(item.get("id"))
 
         if not ids_to_remove and not embedded_downloads:
@@ -450,18 +465,11 @@ def _embed_missing_archive_item(epub_path: str, missing_name: str) -> str:
     """
     url = _guess_image_url_from_href(missing_name)
     if url and _looks_like_image_url(url):
-        # If the URL returns 4xx (e.g. missing/blocked), embed a placeholder so
-        # we can still finish merging.
-        try:
-            payload = _download_url_bytes(url)
-        except HTTPError as http_err:
-            if 400 <= int(getattr(http_err, "code", 0) or 0) < 500:
-                payload = _placeholder_image_bytes(missing_name)
-            else:
-                raise
-        except (http.client.InvalidURL, ValueError, Exception):
-            # Don't fail the whole merge due to one broken URL.
-            payload = _placeholder_image_bytes(missing_name)
+        payload = _download_image_or_placeholder(
+            url,
+            placeholder_name=missing_name,
+            log_failures=False,
+        )
     else:
         # We couldn't derive a downloadable URL (common for relative
         # "/images/...png" values embedded into ebook member names). If the
@@ -526,6 +534,35 @@ def _placeholder_image_bytes(missing_name: str) -> bytes:
         return base64.b64decode(png_b64)
 
 
+def _download_image_or_placeholder(
+    url: str,
+    *,
+    placeholder_name: str | None = None,
+    log_failures: bool = False,
+) -> bytes:
+    """
+    Download an image URL, or embed a placeholder on client/network errors.
+
+    Re-raises :class:`HTTPError` for server errors (5xx) when not 4xx.
+    """
+    ph_name = placeholder_name if placeholder_name is not None else url
+    try:
+        return _download_url_bytes(url)
+    except HTTPError as http_err:
+        code = int(getattr(http_err, "code", 0) or 0)
+        if 400 <= code < 500:
+            return _placeholder_image_bytes(ph_name)
+        raise
+    except (http.client.InvalidURL, ValueError, Exception) as dl_err:
+        if log_failures:
+            print(
+                f"Download failed (using placeholder): {url} ({dl_err})",
+                file=sys.stderr,
+                flush=True,
+            )
+        return _placeholder_image_bytes(ph_name)
+
+
 def _read_epub_robust(path: str, options: dict | None = None) -> "epub.EpubBook":
     """
     Read an EPUB, fixing manifest entries for missing archive items if needed
@@ -569,22 +606,13 @@ def _read_epub_robust(path: str, options: dict | None = None) -> "epub.EpubBook"
                                         sanitized_path, options=options
                                     )
                                 finally:
-                                    if sanitized_path != embedded_path and Path(
-                                        sanitized_path
-                                    ).exists():
-                                        Path(sanitized_path).unlink(
-                                            missing_ok=True
-                                        )
+                                    _unlink_if_temp_epub(sanitized_path, embedded_path)
                         finally:
-                            if embedded_path != path and Path(
-                                embedded_path
-                            ).exists():
-                                Path(embedded_path).unlink(missing_ok=True)
+                            _unlink_if_temp_epub(embedded_path, path)
                     # If it still fails, let the outer fallbacks handle it
                     # (e.g. XHTML sanitization below).
             finally:
-                if fixed_path != path and Path(fixed_path).exists():
-                    Path(fixed_path).unlink(missing_ok=True)
+                _unlink_if_temp_epub(fixed_path, path)
 
         # 2) Broken XHTML/XML content.
         if "not well-formed" in err_msg.lower() or "invalid token" in err_msg.lower():
@@ -592,8 +620,7 @@ def _read_epub_robust(path: str, options: dict | None = None) -> "epub.EpubBook"
             try:
                 return epub.read_epub(sanitized_path, options=options)
             finally:
-                if sanitized_path != path and Path(sanitized_path).exists():
-                    Path(sanitized_path).unlink(missing_ok=True)
+                _unlink_if_temp_epub(sanitized_path, path)
 
         raise
 
@@ -618,7 +645,8 @@ class EpubMerger:
         Args:
             epub_paths: List of paths to EPUB files (order preserved)
             output_path: Path for the merged output EPUB
-            title: Title for the merged book
+            title: Base title for the merged book; an ISO timestamp is appended
+                (e.g. ``My Export (2026-04-11T12:00:00+00:00)``).
 
         Returns:
             Path to the created file.
@@ -631,13 +659,11 @@ class EpubMerger:
                 "ebooklib is required for merge. Install with: pip install ebooklib"
             )
 
-        # Use a single ISO datetime for both title and output filename.
-        # Keep the title as a true ISO 8601 string; make the filename variant filesystem-safe.
+        # Use a single ISO datetime in the book title and in the output filename.
         created_iso = datetime.now().astimezone().replace(microsecond=0).isoformat()
         created_iso_for_filename = created_iso.replace(":", "-")
 
-        # TOC/book title
-        title = f"Wallabag Export from {created_iso}"
+        book_title = f"{title.strip()} ({created_iso})"
 
         # Output filename
         out_p = Path(output_path)
@@ -647,7 +673,7 @@ class EpubMerger:
 
         merged = epub.EpubBook()
         merged.set_identifier("merged-" + str(hash(tuple(epub_paths)))[:12])
-        merged.set_title(title)
+        merged.set_title(book_title)
         merged.set_language("en")
 
         toc_entries = []
@@ -743,21 +769,11 @@ class EpubMerger:
                         uid = f"img_{digest}"
                         media_type = _media_type_for_image_url(url_norm)
 
-                        try:
-                            payload = _download_url_bytes(url_norm)
-                        except HTTPError as http_err:
-                            code = int(getattr(http_err, "code", 0) or 0)
-                            if 400 <= code < 500:
-                                payload = _placeholder_image_bytes(url_norm)
-                            else:
-                                raise
-                        except (http.client.InvalidURL, ValueError, Exception) as dl_err:
-                            print(
-                                f"Download failed (using placeholder): {url_norm} ({dl_err})",
-                                file=sys.stderr,
-                                flush=True,
-                            )
-                            payload = _placeholder_image_bytes(url_norm)
+                        payload = _download_image_or_placeholder(
+                            url_norm,
+                            placeholder_name=url_norm,
+                            log_failures=True,
+                        )
 
                         merged.add_item(
                             epub.EpubItem(
