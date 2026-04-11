@@ -76,6 +76,21 @@ class TestStripHtml:
         )
         assert b"<h1>My Title</h1>" in out
 
+    def test_removes_iframes(self):
+        raw = b"<html><body><iframe src=x></iframe><p>ok</p></body></html>"
+        out = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(raw)
+        assert b"iframe" not in out.lower()
+        assert b"ok" in out.lower()
+
+    def test_article_id_prefixes_ids_and_href_fragments(self):
+        raw = b'<html><body><h1 id="x">T</h1><a href="#x">go</a></body></html>'
+        out = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
+            raw, chapter_title="T", article_id=99
+        )
+        s = out.decode("utf-8")
+        assert 'id="w99_x"' in s
+        assert 'href="#w99_x"' in s
+
 
 class TestHtmlPandocApiUrls:
     """Subclass uses JSON for list and PATCH."""
@@ -144,8 +159,9 @@ class TestHtmlPandocRun:
         mock_subprocess.assert_called_once()
         cmd = mock_subprocess.call_args[0][0]
         assert cmd[0] == "pandoc"
-        assert str(out.resolve()) in cmd
-        assert "--toc" in cmd
+        assert any(str(a).endswith("0000_10.html") for a in cmd[1:])
+        assert any(str(a).endswith("0001_20.html") for a in cmd[1:])
+        assert "--file-scope" in cmd
         assert "--embed-resources" in cmd
         assert mock_export.call_count == 2
         assert mock_set_read.call_count == 2
@@ -202,6 +218,7 @@ class TestHtmlPandocRun:
         cmd = mock_subprocess.call_args[0][0]
         assert cmd[0] == "pandoc"
         assert "--to" in cmd and "epub3" in cmd
+        assert "--file-scope" in cmd
         assert mock_export.call_count == 1
 
     @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
@@ -217,19 +234,18 @@ class TestHtmlPandocRun:
 
 
 def test_pandoc_merges_two_cleaned_html_files(tmp_path):
-    """Smoke: pandoc produces an EPUB from two HTML fragments."""
+    """Smoke: two HTML inputs + --file-scope → EPUB with two chapter files."""
     h1 = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
-        b"<html><body><p>A</p></body></html>", chapter_title="Chapter A"
+        b"<html><body><p>A</p></body></html>", chapter_title="Chapter A", article_id=1
     )
     h2 = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
-        b"<html><body><p>B</p></body></html>", chapter_title="Chapter B"
+        b"<html><body><p>B</p></body></html>", chapter_title="Chapter B", article_id=2
     )
     p1 = tmp_path / "01.html"
     p2 = tmp_path / "02.html"
     p1.write_bytes(h1)
     p2.write_bytes(h2)
     out = tmp_path / "book.epub"
-
     subprocess.run(
         [
             "pandoc",
@@ -242,6 +258,7 @@ def test_pandoc_merges_two_cleaned_html_files(tmp_path):
             "--to",
             "epub3",
             "--standalone",
+            "--file-scope",
             "--toc",
             "--embed-resources",
             "-M",

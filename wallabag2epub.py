@@ -307,12 +307,18 @@ class Wallabag2Epub:
 
 
 class Wallabag2HtmlPandocEpub(Wallabag2Epub):
-    """Build a merged EPUB via pandoc from Wallabag's per-entry **XML export**.
+    """Build one multi-chapter EPUB from Wallabag's per-entry **XML export** via **pandoc**.
 
     The Wallabag API exposes export formats ``xml``, ``json``, ``txt``, ``csv``, ``pdf``,
     ``epub``, and ``mobi`` (there is no ``html`` export). This class uses ``export.xml``,
     parses the entry, wraps the ``<content>`` HTML CDATA in a minimal HTML5 document,
-    strips chrome with BeautifulSoup, then runs pandoc (same as feeding cleaned HTML).
+    sanitizes with BeautifulSoup, then runs **one** pandoc invocation over **all** chapter
+    HTML files.
+
+    Pandoc is called with ``--file-scope`` so each input file stays a separate document in
+    the AST (otherwise multiple HTML inputs are concatenated in ways that can collapse the
+    EPUB or drop content). Fragment ``id`` / ``name`` / ``href=\"#…\"`` values are prefixed
+    per article so chapters do not share duplicate identifiers (which also breaks splitting).
 
     Article listing and PATCH use the JSON API (``entries.json``). Requires ``pandoc`` on
     ``PATH`` and ``beautifulsoup4``.
@@ -435,16 +441,54 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
 
     @staticmethod
     def strip_html_navigation_and_scripts(
-        html: bytes, chapter_title: str | None = None
+        html: bytes,
+        chapter_title: str | None = None,
+        article_id: int | None = None,
     ) -> bytes:
-        """Parse HTML, remove scripts and navigation blocks; ensure a top-level heading."""
+        """Parse HTML, strip chrome and risky embeds; optional per-article ``id`` prefix.
+
+        When ``article_id`` is set, every ``id`` and legacy ``name`` attribute, same-page
+        ``href=\"#fragment\"``, and ``label[for]`` are prefixed (``w{article_id}_``) so
+        pandoc does not merge distinct chapters that reuse the same fragment names (e.g.
+        ``#conclusion``, footnote ids).
+        """
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup.find_all(["script", "noscript"]):
+            tag.decompose()
+        for tag in soup.find_all(["iframe", "object", "embed"]):
             tag.decompose()
         for tag in soup.find_all("nav"):
             tag.decompose()
         for tag in soup.find_all(attrs={"role": "navigation"}):
             tag.decompose()
+        prefix = None
+        if article_id is not None:
+            prefix = "w{}_".format(int(article_id))
+
+        def _pfx(s: str) -> str:
+            return "{}{}".format(prefix, s) if prefix else s
+
+        if prefix:
+            for tag in soup.find_all(True):
+                oid = tag.get("id")
+                if oid:
+                    tag["id"] = _pfx(oid)
+                oname = tag.get("name")
+                if oname:
+                    tag["name"] = _pfx(oname)
+                href = tag.get("href")
+                if (
+                    isinstance(href, str)
+                    and href.startswith("#")
+                    and len(href) > 1
+                ):
+                    frag = href[1:]
+                    tag["href"] = "#{}".format(_pfx(frag))
+                if tag.name == "label":
+                    fattr = tag.get("for")
+                    if isinstance(fattr, str) and fattr:
+                        tag["for"] = _pfx(fattr)
+
         title_txt = (chapter_title or "").strip() or "Untitled"
         body = soup.body
         if body is not None:
@@ -487,7 +531,7 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
         return doc.encode("utf-8")
 
     def run(self) -> list[str]:
-        """Export each article, clean, run pandoc, then optionally archive entries."""
+        """Export each article to HTML, then run pandoc once on all chapter files."""
         if not self.is_pandoc_available():
             raise RuntimeError(
                 "pandoc is not on PATH; install pandoc to build the merged EPUB."
@@ -518,12 +562,13 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
                 self._dprint("\n Exporting … ", aid, title)
                 raw_xml = self.export_article(token, aid)
                 raw_html = self.wallabag_xml_export_to_html(raw_xml, title)
-                cleaned = self.strip_html_navigation_and_scripts(raw_html, chapter_title=title)
-                safe = self._sanitize_filename(title) or "article"
-                fname = "{:04d}_{}_{}.html".format(idx, aid, safe)
-                path = tmpdir / fname
-                path.write_bytes(cleaned)
-                html_paths.append(path)
+                cleaned = self.strip_html_navigation_and_scripts(
+                    raw_html, chapter_title=title, article_id=int(aid)
+                )
+                stem = "{:04d}_{}".format(idx, aid)
+                html_path = tmpdir / (stem + ".html")
+                html_path.write_bytes(cleaned)
+                html_paths.append(html_path)
 
             cmd = [
                 "pandoc",
@@ -535,6 +580,7 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
                 "--to",
                 "epub3",
                 "--standalone",
+                "--file-scope",
                 "--toc",
                 "--toc-depth",
                 "3",
@@ -546,7 +592,10 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
             subprocess.run(
                 cmd,
                 check=True,
-                timeout=max(self.REQUEST_TIMEOUT_S * len(html_paths), 120.0),
+                timeout=max(
+                    self.REQUEST_TIMEOUT_S * max(len(html_paths), 1),
+                    120.0,
+                ),
             )
 
         if self.mark_as_read:
