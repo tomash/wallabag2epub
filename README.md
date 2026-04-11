@@ -17,13 +17,44 @@ Forked from [Krysztophe/wallabag2epub](https://gitlab.com/Krysztophe/wallabag2ep
 
 1. Copy `wallabag2epub.login.example` into `wallabag2epub.login` and fill with your Wallabag API credentials.
 2. Install dependencies (`pip install -r requirements.txt`).
-3. From the project directory, run the default exporter:
 
-   ```bash
-   python3 wallabag2epub.py
-   ```
+The script implements two export styles; see **Default flow** below and **HTML → pandoc** for the alternative.
 
-   This uses `Wallabag2Epub` (per-article API export in your chosen format, optionally merged when `merge: true` and format is EPUB).
+## Default flow: per-article export and optional merge (`Wallabag2Epub`)
+
+`main()` loads **`Wallabag2Epub`** from `wallabag2epub.login`. For each selected entry (up to **`nb_articles`**, newest first), it calls the Wallabag API to download that entry in the configured format (**`extension`**, usually **`epub`**) and saves **one file per article** in the **current working directory**, using a sanitized form of the article title as the filename.
+
+**Merge into a single EPUB**
+
+If **`extension`** is **`epub`**, **`merge`** is **`true`**, and **ebooklib** is available (it is listed in `requirements.txt`), the run finishes by building **`merged_articles.epub`**: all per-article EPUBs from that batch are combined into one book with a table of contents (title **Wallabag Export** in the merger). If **`merge`** is false or the format is not EPUB, you only get the separate files.
+
+Other useful YAML keys: **`starred`** (when **true**, only starred entries; when **false**, the list is not limited to starred), **`mark_as_read`** (archive each entry after a successful export; default **true**).
+
+**From the command line**
+
+From the directory where you want the `.epub` files written (usually the project root):
+
+```bash
+python3 wallabag2epub.py
+```
+
+Or invoke the class explicitly (same behavior, same config path resolution relative to the process):
+
+```bash
+python3 -c "from wallabag2epub import Wallabag2Epub; Wallabag2Epub.from_config_file('wallabag2epub.login').run()"
+```
+
+Use an absolute path to `wallabag2epub.login` if your shell’s current directory is not the folder that contains it.
+
+Example snippet for “download each article as EPUB, then merge”:
+
+```yaml
+extension: epub
+merge: true
+# nb_articles: 20
+# starred: true
+# mark_as_read: true
+```
 
 ## HTML → pandoc merged EPUB (`Wallabag2HtmlPandocEpub`)
 
@@ -47,3 +78,4 @@ python3 -c "from wallabag2epub import Wallabag2HtmlPandocEpub; Wallabag2HtmlPand
 ```
 
 Default output file is **`wallabag_html_export.epub`** in the current working directory unless you set **`epub_output`** in the YAML.
+
