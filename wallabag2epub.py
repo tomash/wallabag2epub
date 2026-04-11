@@ -31,11 +31,16 @@ import requests
 from epub_merger import EpubMerger
 
 
+class WallabagApiError(RuntimeError):
+    """Raised when the Wallabag API returns an error or an unexpected payload."""
+
+
 class Wallabag2Epub:
     """Client for exporting articles from Wallabag to EPUB/PDF and other formats."""
 
     KEEP_CHARACTERS = (" ", ".", "_")
     DEFAULT_NB_ARTICLES = 20
+    REQUEST_TIMEOUT_S = 60.0
 
     def __init__(
         self,
@@ -96,9 +101,21 @@ class Wallabag2Epub:
         r = requests.get(
             "{}/oauth/v2/token".format(self.url),
             params=self._auth_params(),
+            timeout=self.REQUEST_TIMEOUT_S,
         )
-        access = r.json().get("access_token")
-        print("Token is: ", access)
+        r.raise_for_status()
+        try:
+            data = r.json()
+        except ValueError as e:
+            raise WallabagApiError("OAuth token response was not valid JSON") from e
+        if not isinstance(data, dict):
+            raise WallabagApiError("OAuth token response was not a JSON object")
+        access = data.get("access_token")
+        if not access:
+            err = data.get("error") or data.get("message") or "no access_token"
+            raise WallabagApiError(
+                "OAuth token response contained no access_token: {}".format(err)
+            )
         return access
 
     def get_articles(self, token: str) -> dict:
@@ -126,8 +143,25 @@ class Wallabag2Epub:
         print(params)
         query = "{}/api/entries.{ext}".format(self.url, ext=self.extension)
         print(query)
-        r = requests.get(query, params)
-        return r.json()
+        r = requests.get(
+            query,
+            params,
+            timeout=self.REQUEST_TIMEOUT_S,
+        )
+        r.raise_for_status()
+        try:
+            payload = r.json()
+        except ValueError as e:
+            raise WallabagApiError("Articles list response was not valid JSON") from e
+        if not isinstance(payload, dict):
+            raise WallabagApiError("Articles list response was not a JSON object")
+        embedded = payload.get("_embedded")
+        if not isinstance(embedded, dict):
+            raise WallabagApiError("Articles response missing or invalid '_embedded'")
+        items = embedded.get("items")
+        if not isinstance(items, list):
+            raise WallabagApiError("Articles response missing or invalid '_embedded.items'")
+        return payload
 
     def export_article(self, token: str, article_id: int) -> bytes:
         """
@@ -144,7 +178,12 @@ class Wallabag2Epub:
             self.url, entry=article_id, ext=self.extension
         )
         print(query)
-        r = requests.get(query, {"access_token": token})
+        r = requests.get(
+            query,
+            {"access_token": token},
+            timeout=self.REQUEST_TIMEOUT_S,
+        )
+        r.raise_for_status()
         return r.content
 
     def set_article_as_read(self, token: str, article_id: int) -> None:
@@ -165,8 +204,12 @@ class Wallabag2Epub:
             self.url, entry=article_id, ext=self.extension
         )
         print(query)
-        r = requests.patch(query, params)
-        print(r)
+        r = requests.patch(
+            query,
+            params,
+            timeout=self.REQUEST_TIMEOUT_S,
+        )
+        r.raise_for_status()
         return None
 
     def _sanitize_filename(self, title: str) -> str:
@@ -190,11 +233,14 @@ class Wallabag2Epub:
 
         exported_files = []
         for article in all_articles:
-            print("\n Exporting … ", article["id"], article["title"])
+            if not isinstance(article, dict) or "id" not in article:
+                raise WallabagApiError(
+                    "Article entry missing required 'id' field: {!r}".format(article)
+                )
+            title = article.get("title") or "untitled"
+            print("\n Exporting … ", article["id"], title)
             content = self.export_article(token, article["id"])
-            filename = (
-                self._sanitize_filename(article["title"]) + "." + self.extension
-            )
+            filename = self._sanitize_filename(title) + "." + self.extension
             with open(filename, "wb") as f:
                 f.write(content)
             exported_files.append(filename)

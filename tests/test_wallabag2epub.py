@@ -5,8 +5,19 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
-from wallabag2epub import Wallabag2Epub
+from wallabag2epub import Wallabag2Epub, WallabagApiError
+
+
+def _mock_http_response(*, json_data=None, content=b"", status_code=200):
+    """Mock requests.Response with working raise_for_status for success paths."""
+    r = MagicMock()
+    r.status_code = status_code
+    r.raise_for_status = MagicMock()
+    r.json.return_value = {} if json_data is None else json_data
+    r.content = content
+    return r
 
 
 @pytest.fixture
@@ -146,8 +157,9 @@ class TestGetToken:
 
     @patch("wallabag2epub.requests.get")
     def test_get_token_returns_access_token(self, mock_get, client):
-        mock_get.return_value.json.return_value = {"access_token": "abc123"}
-        mock_get.return_value.status_code = 200
+        mock_get.return_value = _mock_http_response(
+            json_data={"access_token": "abc123"}
+        )
 
         token = client.get_token()
 
@@ -156,11 +168,11 @@ class TestGetToken:
         call_args = mock_get.call_args
         assert "oauth/v2/token" in call_args[0][0]
         assert call_args[1]["params"]["username"] == "testuser"
+        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
 
     @patch("wallabag2epub.requests.get")
     def test_get_token_uses_correct_url(self, mock_get, client):
-        mock_get.return_value.json.return_value = {"access_token": "x"}
-        mock_get.return_value.status_code = 200
+        mock_get.return_value = _mock_http_response(json_data={"access_token": "x"})
 
         client.get_token()
 
@@ -168,15 +180,40 @@ class TestGetToken:
             "https://wallabag.example.com/oauth/v2/token"
         )
 
+    @patch("wallabag2epub.requests.get")
+    def test_get_token_raises_on_http_error(self, mock_get, client):
+        mock_get.return_value = _mock_http_response(json_data={"access_token": "x"})
+        mock_get.return_value.raise_for_status.side_effect = requests.HTTPError()
+
+        with pytest.raises(requests.HTTPError):
+            client.get_token()
+
+    @patch("wallabag2epub.requests.get")
+    def test_get_token_raises_when_no_access_token(self, mock_get, client):
+        mock_get.return_value = _mock_http_response(
+            json_data={"error": "invalid_grant", "error_description": "oops"}
+        )
+
+        with pytest.raises(WallabagApiError, match="no access_token"):
+            client.get_token()
+
+    @patch("wallabag2epub.requests.get")
+    def test_get_token_raises_on_invalid_json(self, mock_get, client):
+        mock_get.return_value = _mock_http_response()
+        mock_get.return_value.json.side_effect = ValueError("not json")
+
+        with pytest.raises(WallabagApiError, match="not valid JSON"):
+            client.get_token()
+
 
 class TestGetArticles:
     """Tests for get_articles."""
 
     @patch("wallabag2epub.requests.get")
     def test_get_articles_returns_json(self, mock_get, client):
-        mock_get.return_value.json.return_value = {
-            "_embedded": {"items": [{"id": 1, "title": "Article 1"}]}
-        }
+        mock_get.return_value = _mock_http_response(
+            json_data={"_embedded": {"items": [{"id": 1, "title": "Article 1"}]}}
+        )
 
         result = client.get_articles("token123")
 
@@ -190,6 +227,23 @@ class TestGetArticles:
         assert params["access_token"] == "token123"
         assert params["starred"] == 1
         assert params["perPage"] == 5
+        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+
+    @patch("wallabag2epub.requests.get")
+    def test_get_articles_raises_on_missing_embedded(self, mock_get, client):
+        mock_get.return_value = _mock_http_response(json_data={})
+
+        with pytest.raises(WallabagApiError, match="_embedded"):
+            client.get_articles("token123")
+
+    @patch("wallabag2epub.requests.get")
+    def test_get_articles_raises_on_invalid_items(self, mock_get, client):
+        mock_get.return_value = _mock_http_response(
+            json_data={"_embedded": {"items": "not-a-list"}}
+        )
+
+        with pytest.raises(WallabagApiError, match="_embedded.items"):
+            client.get_articles("token123")
 
 
 class TestExportArticle:
@@ -197,7 +251,7 @@ class TestExportArticle:
 
     @patch("wallabag2epub.requests.get")
     def test_export_article_returns_binary_content(self, mock_get, client):
-        mock_get.return_value.content = b"epub binary content"
+        mock_get.return_value = _mock_http_response(content=b"epub binary content")
 
         result = client.export_article("token123", 42)
 
@@ -208,6 +262,15 @@ class TestExportArticle:
         # params passed as second positional arg
         params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
         assert params == {"access_token": "token123"}
+        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+
+    @patch("wallabag2epub.requests.get")
+    def test_export_article_raises_on_http_error(self, mock_get, client):
+        mock_get.return_value = _mock_http_response(content=b"")
+        mock_get.return_value.raise_for_status.side_effect = requests.HTTPError()
+
+        with pytest.raises(requests.HTTPError):
+            client.export_article("token123", 42)
 
 
 class TestSetArticleAsRead:
@@ -215,7 +278,7 @@ class TestSetArticleAsRead:
 
     @patch("wallabag2epub.requests.patch")
     def test_set_article_as_read_calls_patch(self, mock_patch, client):
-        mock_patch.return_value = MagicMock()
+        mock_patch.return_value = _mock_http_response()
 
         client.set_article_as_read("token123", 99)
 
@@ -226,6 +289,7 @@ class TestSetArticleAsRead:
         params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
         assert params["archive"] == 1
         assert params["starred"] == 1
+        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
 
 
 class TestSanitizeFilename:
@@ -279,3 +343,13 @@ class TestRun:
         mock_articles.assert_called_once_with("token")
         assert mock_export.call_count == 2
         assert mock_set_read.call_count == 2
+
+    @patch.object(Wallabag2Epub, "get_token", return_value="token")
+    @patch.object(Wallabag2Epub, "get_articles")
+    def test_run_raises_when_article_missing_id(self, mock_articles, mock_token, client):
+        mock_articles.return_value = {
+            "_embedded": {"items": [{"title": "No id field"}]},
+        }
+
+        with pytest.raises(WallabagApiError, match="'id'"):
+            client.run()
