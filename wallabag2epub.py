@@ -186,7 +186,7 @@ class Wallabag2Epub:
         self._dprint(query)
         r = self._session.get(
             query,
-            params,
+            params=params,
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
@@ -216,7 +216,7 @@ class Wallabag2Epub:
         self._dprint(query)
         r = self._session.get(
             query,
-            {"access_token": token},
+            params={"access_token": token},
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
@@ -242,7 +242,7 @@ class Wallabag2Epub:
         self._dprint(query)
         r = self._session.patch(
             query,
-            params,
+            params=params,
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
@@ -396,7 +396,7 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
         self._dprint(query)
         r = self._session.get(
             query,
-            params,
+            params=params,
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
@@ -423,7 +423,7 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
         self._dprint(query)
         r = self._session.patch(
             query,
-            params,
+            params=params,
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()

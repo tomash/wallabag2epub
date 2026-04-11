@@ -296,12 +296,11 @@ class TestGetArticles:
         call_args = mock_get.call_args
         assert "api/entries" in call_args[0][0]
         assert call_args[0][0].endswith(".epub")
-        # params passed as second positional arg
-        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1].get("params", {})
+        params = call_args.kwargs["params"]
         assert params["access_token"] == "token123"
         assert params["starred"] == 1
         assert params["perPage"] == 5
-        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+        assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
     @patch.object(requests.Session, "get")
     def test_get_articles_raises_on_missing_embedded(self, mock_get, client):
@@ -333,10 +332,8 @@ class TestExportArticle:
         call_args = mock_get.call_args
         assert "42" in call_args[0][0]
         assert "export.epub" in call_args[0][0]
-        # params passed as second positional arg
-        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
-        assert params == {"access_token": "token123"}
-        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+        assert call_args.kwargs["params"] == {"access_token": "token123"}
+        assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
     @patch.object(requests.Session, "get")
     def test_export_article_raises_on_http_error(self, mock_get, client):
@@ -359,11 +356,10 @@ class TestSetArticleAsRead:
         mock_patch.assert_called_once()
         call_args = mock_patch.call_args
         assert "99" in call_args[0][0]
-        # params passed as second positional arg (data=)
-        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
+        params = call_args.kwargs["params"]
         assert params["archive"] == 1
         assert params["starred"] == 1
-        assert call_args[1]["timeout"] == client.REQUEST_TIMEOUT_S
+        assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
 
 class TestSanitizeFilename:
