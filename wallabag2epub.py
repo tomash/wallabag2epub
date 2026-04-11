@@ -28,6 +28,7 @@ mark_as_read: true   # optional (default true): archive entries after export / p
 Set environment variable ``WALLABAG2EPUB_DEBUG`` to ``1``, ``true``, ``yes``, or ``on`` for verbose URL/parameter logging (off by default).
 """
 
+import argparse
 import html
 import os
 import shutil
@@ -610,10 +611,27 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
         return [str(out_path)]
 
 
-def main() -> None:
-    """Entry point: load config and run export."""
-    client = Wallabag2Epub.from_config_file("wallabag2epub.login")
-    client.run()
+def main(argv: list[str] | None = None) -> None:
+    """Entry point: load config and run classic export or ``--pandoc`` merged EPUB."""
+    parser = argparse.ArgumentParser(
+        prog="wallabag2epub",
+        description=(
+            "Export articles from Wallabag: per-file API export, or one pandoc EPUB (--pandoc)."
+        ),
+    )
+    parser.add_argument(
+        "--pandoc",
+        action="store_true",
+        help=(
+            "Build one EPUB from Wallabag XML → HTML → pandoc (Wallabag2HtmlPandocEpub). "
+            "Requires pandoc on PATH."
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.pandoc:
+        Wallabag2HtmlPandocEpub.from_config_file("wallabag2epub.login").run()
+    else:
+        Wallabag2Epub.from_config_file("wallabag2epub.login").run()
 
 
 if __name__ == "__main__":

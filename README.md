@@ -74,6 +74,20 @@ For a **single merged EPUB** built from Wallabag’s **`export.xml`** per entry,
 **Run from the project directory**
 
 ```bash
+python3 wallabag2epub.py --pandoc
+```
+
+Same as **`python3 wallabag2epub --pandoc`** if you use the extension-less launcher **`wallabag2epub`** next to **`wallabag2epub.py`**, or:
+
+```bash
+python3 wallabag2epubpandoc.py
+```
+
+Forwards extra arguments to the same parser (for example **`--help`**).
+
+Equivalent one-liner without the CLI:
+
+```bash
 python3 -c "from wallabag2epub import Wallabag2HtmlPandocEpub; Wallabag2HtmlPandocEpub.from_config_file('wallabag2epub.login').run()"
 ```
 

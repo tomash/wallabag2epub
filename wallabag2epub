@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""Same CLI as ``wallabag2epub.py`` — allows ``python3 wallabag2epub`` in this directory."""
+
+from wallabag2epub import main
+
+if __name__ == "__main__":
+    main()
