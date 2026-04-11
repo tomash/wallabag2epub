@@ -3,7 +3,7 @@ user: jeanpierre
 password: somewhitenoise
 client_id: some ID generated in wallabag in API client management/create a new client/give any name
 client_secret: generated at the same place
-extension: epub   # epub, pdf, mobi, html, etc.
+extension: epub   # API: xml, json, txt, csv, pdf, epub, mobi
 # merge: true     # optional: merge all exported EPUBs into one combined file with TOC
 # starred: true   # export only starred articles
 # mark_as_read: true   # optional (default true): archive entries after export / pandoc

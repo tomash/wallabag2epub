@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 """
-Script to mass download EPUB or PDF (or mobi, html) from your wallabag server
+Script to mass download EPUB or PDF (or mobi, etc.) from your wallabag server
 Starred articles are exported as epub (may be changed in config)
 beginning from the newest, as far 20 at once
 and are set as read after that.
@@ -20,7 +20,7 @@ user: username
 password: yourtotallysecretpassword
 client_id: idcreatedforthisappontheserver
 client_secret: secretcreatedforthisappontheserver
-extension: epub   # default, or 'xml', 'json', 'txt', 'csv', 'pdf', 'epub', 'mobi', 'html'...
+extension: epub   # default; API export formats: xml, json, txt, csv, pdf, epub, mobi
 starred: true     # default, or false
 nb_articles: 20   # optional: how many newest articles to export
 mark_as_read: true   # optional (default true): archive entries after export / pandoc
@@ -28,10 +28,12 @@ mark_as_read: true   # optional (default true): archive entries after export / p
 Set environment variable ``WALLABAG2EPUB_DEBUG`` to ``1``, ``true``, ``yes``, or ``on`` for verbose URL/parameter logging (off by default).
 """
 
+import html
 import os
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import requests
@@ -305,13 +307,15 @@ class Wallabag2Epub:
 
 
 class Wallabag2HtmlPandocEpub(Wallabag2Epub):
-    """Export Wallabag articles as HTML, strip chrome with BeautifulSoup, merge via pandoc.
+    """Build a merged EPUB via pandoc from Wallabag's per-entry **XML export**.
 
-    Article listing and PATCH use the JSON API (``entries.json``). Each article is fetched
-    with ``export.html``, cleaned (scripts, navigation, etc.), then passed to pandoc to
-    build one EPUB with a table of contents and embedded media where pandoc supports it.
+    The Wallabag API exposes export formats ``xml``, ``json``, ``txt``, ``csv``, ``pdf``,
+    ``epub``, and ``mobi`` (there is no ``html`` export). This class uses ``export.xml``,
+    parses the entry, wraps the ``<content>`` HTML CDATA in a minimal HTML5 document,
+    strips chrome with BeautifulSoup, then runs pandoc (same as feeding cleaned HTML).
 
-    Requires ``pandoc`` on ``PATH`` and ``beautifulsoup4``.
+    Article listing and PATCH use the JSON API (``entries.json``). Requires ``pandoc`` on
+    ``PATH`` and ``beautifulsoup4``.
     """
 
     API_FORMAT = "json"
@@ -336,7 +340,7 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
             password=password,
             client_id=client_id,
             client_secret=client_secret,
-            extension="html",
+            extension="xml",
             starred=starred,
             merge=False,
             nb_articles=nb_articles,
@@ -452,8 +456,38 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
         out = str(soup)
         return out.encode("utf-8")
 
+    @staticmethod
+    def wallabag_xml_export_to_html(xml_bytes: bytes, chapter_title: str) -> bytes:
+        """Turn Wallabag ``export.xml`` (``<result><entry>`` …) into a minimal HTML document.
+
+        The API wraps article HTML inside ``<content>`` CDATA; pandoc cannot read the raw
+        Wallabag XML schema as ``-f xml``.
+        """
+        try:
+            root = ET.fromstring(xml_bytes)
+        except ET.ParseError as e:
+            raise WallabagApiError(
+                "Wallabag XML export could not be parsed: {}".format(e)
+            ) from e
+        entry = root.find("entry")
+        if entry is None:
+            raise WallabagApiError("Wallabag XML export has no <entry>")
+        title_el = entry.find("title")
+        xml_title = (title_el.text or "").strip() if title_el is not None else ""
+        title_use = (chapter_title or "").strip() or xml_title or "Untitled"
+        content_el = entry.find("content")
+        inner_html = (content_el.text or "") if content_el is not None else ""
+        safe_title = html.escape(title_use, quote=True)
+        doc = (
+            "<!DOCTYPE html>\n"
+            '<html xmlns="http://www.w3.org/1999/xhtml" lang="en">\n'
+            "<head><meta charset=\"utf-8\"/><title>{}</title></head>\n"
+            "<body>\n<h1>{}</h1>\n{}\n</body>\n</html>\n"
+        ).format(safe_title, safe_title, inner_html)
+        return doc.encode("utf-8")
+
     def run(self) -> list[str]:
-        """Export HTML for each article, clean, run pandoc, then optionally archive entries."""
+        """Export each article, clean, run pandoc, then optionally archive entries."""
         if not self.is_pandoc_available():
             raise RuntimeError(
                 "pandoc is not on PATH; install pandoc to build the merged EPUB."
@@ -471,7 +505,7 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
 
         out_path = Path(self.epub_output).resolve()
 
-        with tempfile.TemporaryDirectory(prefix="wallabag_html_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="wallabag_pandoc_") as tmp:
             tmpdir = Path(tmp)
             html_paths: list[Path] = []
             for idx, article in enumerate(all_articles):
@@ -482,8 +516,9 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
                 title = article.get("title") or "untitled"
                 aid = article["id"]
                 self._dprint("\n Exporting … ", aid, title)
-                raw = self.export_article(token, aid)
-                cleaned = self.strip_html_navigation_and_scripts(raw, chapter_title=title)
+                raw_xml = self.export_article(token, aid)
+                raw_html = self.wallabag_xml_export_to_html(raw_xml, title)
+                cleaned = self.strip_html_navigation_and_scripts(raw_html, chapter_title=title)
                 safe = self._sanitize_filename(title) or "article"
                 fname = "{:04d}_{}_{}.html".format(idx, aid, safe)
                 path = tmpdir / fname

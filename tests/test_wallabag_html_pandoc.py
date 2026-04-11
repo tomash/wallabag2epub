@@ -1,4 +1,4 @@
-"""Tests for Wallabag2HtmlPandocEpub (HTML export + pandoc EPUB)."""
+"""Tests for Wallabag2HtmlPandocEpub (Wallabag XML export → HTML → pandoc EPUB)."""
 
 import subprocess
 import tempfile
@@ -8,12 +8,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from wallabag2epub import Wallabag2HtmlPandocEpub
+from wallabag2epub import Wallabag2HtmlPandocEpub, WallabagApiError
 
 
 @pytest.fixture
 def html_client():
-    return Wallabag2HtmlPandocEpub(
+    c = Wallabag2HtmlPandocEpub(
         url="https://wallabag.example.com",
         user="testuser",
         password="testpass",
@@ -25,6 +25,32 @@ def html_client():
         book_title="Test Book",
         debug=False,
     )
+    assert c.extension == "xml"
+    return c
+
+
+SAMPLE_WALLABAG_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
+<result><entry>
+<title><![CDATA[XML & Title]]></title>
+<content><![CDATA[<p>Para <em>one</em></p>]]></content>
+</entry></result>"""
+
+
+class TestWallabagXmlToHtml:
+    """Parse Wallabag export.xml into HTML for pandoc."""
+
+    def test_wraps_content_and_escapes_title(self):
+        out = Wallabag2HtmlPandocEpub.wallabag_xml_export_to_html(
+            SAMPLE_WALLABAG_XML, chapter_title="API Title"
+        )
+        s = out.decode("utf-8")
+        assert "<p>Para" in s
+        assert "<em>one</em>" in s
+        assert "API Title" in s
+
+    def test_raises_on_malformed_xml(self):
+        with pytest.raises(WallabagApiError, match="could not be parsed"):
+            Wallabag2HtmlPandocEpub.wallabag_xml_export_to_html(b"not xml", "t")
 
 
 class TestStripHtml:
@@ -86,7 +112,7 @@ class TestHtmlPandocRun:
 
     @patch.object(Wallabag2HtmlPandocEpub, "set_article_as_read")
     @patch("wallabag2epub.subprocess.run")
-    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=b"<html><body><p>x</p></body></html>")
+    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=SAMPLE_WALLABAG_XML)
     @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
     @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
     @patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=True)
@@ -126,7 +152,7 @@ class TestHtmlPandocRun:
 
     @patch.object(Wallabag2HtmlPandocEpub, "set_article_as_read")
     @patch("wallabag2epub.subprocess.run")
-    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=b"<html><body><p>x</p></body></html>")
+    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=SAMPLE_WALLABAG_XML)
     @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
     @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
     @patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=True)
@@ -149,6 +175,34 @@ class TestHtmlPandocRun:
             html_client.epub_output = str(out)
             html_client.run()
         mock_set_read.assert_not_called()
+
+    @patch.object(Wallabag2HtmlPandocEpub, "set_article_as_read")
+    @patch("wallabag2epub.subprocess.run")
+    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=SAMPLE_WALLABAG_XML)
+    @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
+    @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
+    @patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=True)
+    def test_run_wallabag_xml_converted_before_pandoc(
+        self,
+        _avail,
+        mock_token,
+        mock_articles,
+        mock_export,
+        mock_subprocess,
+        mock_set_read,
+        html_client,
+    ):
+        mock_articles.return_value = {
+            "_embedded": {"items": [{"id": 1, "title": "Chapter"}]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            html_client.epub_output = str(Path(tmp) / "out.epub")
+            html_client.run()
+        mock_subprocess.assert_called_once()
+        cmd = mock_subprocess.call_args[0][0]
+        assert cmd[0] == "pandoc"
+        assert "--to" in cmd and "epub3" in cmd
+        assert mock_export.call_count == 1
 
     @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
     @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
