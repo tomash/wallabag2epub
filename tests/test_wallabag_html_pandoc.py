@@ -1,0 +1,200 @@
+"""Tests for Wallabag2HtmlPandocEpub (HTML export + pandoc EPUB)."""
+
+import subprocess
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+
+from wallabag2epub import Wallabag2HtmlPandocEpub
+
+
+@pytest.fixture
+def html_client():
+    return Wallabag2HtmlPandocEpub(
+        url="https://wallabag.example.com",
+        user="testuser",
+        password="testpass",
+        client_id="client_id",
+        client_secret="client_secret",
+        starred=True,
+        nb_articles=5,
+        epub_output="test_merged.epub",
+        book_title="Test Book",
+        debug=False,
+    )
+
+
+class TestStripHtml:
+    """BeautifulSoup cleanup."""
+
+    def test_removes_script_nav_and_navigation_role(self):
+        raw = b"""<!DOCTYPE html><html><head><script>x</script></head>
+        <body><nav>menu</nav><div role="navigation">skip</div>
+        <p>Hello</p></body></html>"""
+        out = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
+            raw, chapter_title="T"
+        )
+        s = out.decode("utf-8")
+        assert "<script>" not in s
+        assert "<nav>" not in s
+        assert "navigation" not in s.lower() or "role=" not in s
+        assert "Hello" in s
+
+    def test_inserts_h1_when_missing(self):
+        raw = b"<html><body><p>Only para</p></body></html>"
+        out = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
+            raw, chapter_title="My Title"
+        )
+        assert b"<h1>My Title</h1>" in out
+
+
+class TestHtmlPandocApiUrls:
+    """Subclass uses JSON for list and PATCH."""
+
+    @patch.object(requests.Session, "get")
+    def test_get_articles_uses_json_format(self, mock_get, html_client):
+        mock_get.return_value = MagicMock()
+        mock_get.return_value.raise_for_status = MagicMock()
+        mock_get.return_value.json.return_value = {"_embedded": {"items": []}}
+
+        html_client.get_articles("tok")
+
+        url = mock_get.call_args[0][0]
+        assert url.endswith("/api/entries.json")
+
+    @patch.object(requests.Session, "patch")
+    def test_set_article_as_read_uses_json_format(self, mock_patch, html_client):
+        mock_patch.return_value = MagicMock()
+        mock_patch.return_value.raise_for_status = MagicMock()
+
+        html_client.set_article_as_read("tok", 7)
+
+        url = mock_patch.call_args[0][0]
+        assert url.endswith("/api/entries/7.json")
+
+
+class TestHtmlPandocRun:
+    """run() orchestration."""
+
+    def test_run_raises_when_pandoc_missing(self, html_client):
+        with patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=False):
+            with pytest.raises(RuntimeError, match="pandoc"):
+                html_client.run()
+
+    @patch.object(Wallabag2HtmlPandocEpub, "set_article_as_read")
+    @patch("wallabag2epub.subprocess.run")
+    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=b"<html><body><p>x</p></body></html>")
+    @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
+    @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
+    @patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=True)
+    def test_run_calls_pandoc_and_marks_read(
+        self,
+        _avail,
+        mock_token,
+        mock_articles,
+        mock_export,
+        mock_subprocess,
+        mock_set_read,
+        html_client,
+    ):
+        mock_articles.return_value = {
+            "_embedded": {
+                "items": [
+                    {"id": 10, "title": "One"},
+                    {"id": 20, "title": "Two"},
+                ]
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.epub"
+            html_client.epub_output = str(out)
+            result = html_client.run()
+
+        assert result == [str(out.resolve())]
+        mock_subprocess.assert_called_once()
+        cmd = mock_subprocess.call_args[0][0]
+        assert cmd[0] == "pandoc"
+        assert str(out.resolve()) in cmd
+        assert "--toc" in cmd
+        assert "--embed-resources" in cmd
+        assert mock_export.call_count == 2
+        assert mock_set_read.call_count == 2
+
+    @patch.object(Wallabag2HtmlPandocEpub, "set_article_as_read")
+    @patch("wallabag2epub.subprocess.run")
+    @patch.object(Wallabag2HtmlPandocEpub, "export_article", return_value=b"<html><body><p>x</p></body></html>")
+    @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
+    @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
+    @patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=True)
+    def test_run_skips_mark_read_when_disabled(
+        self,
+        _avail,
+        mock_token,
+        mock_articles,
+        mock_export,
+        mock_subprocess,
+        mock_set_read,
+        html_client,
+    ):
+        html_client.mark_as_read = False
+        mock_articles.return_value = {
+            "_embedded": {"items": [{"id": 1, "title": "Solo"}]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.epub"
+            html_client.epub_output = str(out)
+            html_client.run()
+        mock_set_read.assert_not_called()
+
+    @patch.object(Wallabag2HtmlPandocEpub, "get_articles")
+    @patch.object(Wallabag2HtmlPandocEpub, "get_token", return_value="token")
+    @patch.object(Wallabag2HtmlPandocEpub, "is_pandoc_available", return_value=True)
+    def test_run_empty_articles_skips_pandoc(
+        self, _avail, mock_token, mock_articles, html_client
+    ):
+        mock_articles.return_value = {"_embedded": {"items": []}}
+        with patch("wallabag2epub.subprocess.run") as mock_subprocess:
+            assert html_client.run() == []
+        mock_subprocess.assert_not_called()
+
+
+def test_pandoc_merges_two_cleaned_html_files(tmp_path):
+    """Smoke: pandoc produces an EPUB from two HTML fragments."""
+    h1 = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
+        b"<html><body><p>A</p></body></html>", chapter_title="Chapter A"
+    )
+    h2 = Wallabag2HtmlPandocEpub.strip_html_navigation_and_scripts(
+        b"<html><body><p>B</p></body></html>", chapter_title="Chapter B"
+    )
+    p1 = tmp_path / "01.html"
+    p2 = tmp_path / "02.html"
+    p1.write_bytes(h1)
+    p2.write_bytes(h2)
+    out = tmp_path / "book.epub"
+
+    subprocess.run(
+        [
+            "pandoc",
+            str(p1),
+            str(p2),
+            "-o",
+            str(out),
+            "--from",
+            "html",
+            "--to",
+            "epub3",
+            "--standalone",
+            "--toc",
+            "--embed-resources",
+            "-M",
+            "title=Smoke",
+        ],
+        check=True,
+        timeout=60,
+    )
+    assert out.is_file()
+    assert out.stat().st_size > 100

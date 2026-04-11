@@ -6,3 +6,4 @@ client_secret: generated at the same place
 extension: epub   # epub, pdf, mobi, html, etc.
 # merge: true     # optional: merge all exported EPUBs into one combined file with TOC
 # starred: true   # export only starred articles
+# mark_as_read: true   # optional (default true): archive entries after export / pandoc
