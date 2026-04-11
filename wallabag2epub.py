@@ -13,7 +13,7 @@ Inspired from code from https://pypi.org/project/wallabagapi/ (does not seem to 
 https://doc.wallabag.org/en/developer/api/methods.html
 https://gist.github.com/petermolnar/988ba2fa2770b71a443e437cd4052aeb
 
-File wallabag2pdf.login must contain (see example file):
+File ``wallabag2epub.login`` must contain (see example file):
 
 url: https://mywallabagserver/
 user: username
@@ -46,7 +46,10 @@ class WallabagApiError(RuntimeError):
 
 
 class Wallabag2Epub:
-    """Client for exporting articles from Wallabag to EPUB/PDF and other formats."""
+    """Client for exporting articles from Wallabag to EPUB/PDF and other formats.
+
+    HTTP calls use a :class:`requests.Session` (connection reuse, single timeout policy).
+    """
 
     KEEP_CHARACTERS = (" ", ".", "_")
     DEFAULT_NB_ARTICLES = 20
@@ -75,6 +78,7 @@ class Wallabag2Epub:
         self.merge = merge
         self.nb_articles = nb_articles
         self.debug = _debug_from_env() if debug is None else debug
+        self._session = requests.Session()
 
     def _dprint(self, *args, **kwargs) -> None:
         """Print only when debug is enabled (see ``WALLABAG2EPUB_DEBUG`` or ``debug=``)."""
@@ -111,6 +115,19 @@ class Wallabag2Epub:
             "grant_type": "password",
         }
 
+    @staticmethod
+    def _response_json_dict(r: requests.Response, what: str) -> dict:
+        """Parse ``r.json()`` as a JSON object or raise ``WallabagApiError``."""
+        try:
+            data = r.json()
+        except ValueError as e:
+            raise WallabagApiError(
+                "{} response was not valid JSON".format(what)
+            ) from e
+        if not isinstance(data, dict):
+            raise WallabagApiError("{} response was not a JSON object".format(what))
+        return data
+
     def get_token(self) -> str:
         """
         Gets a new OAuth token.
@@ -118,18 +135,13 @@ class Wallabag2Epub:
         Returns:
             access token
         """
-        r = requests.get(
+        r = self._session.get(
             "{}/oauth/v2/token".format(self.url),
             params=self._auth_params(),
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
-        try:
-            data = r.json()
-        except ValueError as e:
-            raise WallabagApiError("OAuth token response was not valid JSON") from e
-        if not isinstance(data, dict):
-            raise WallabagApiError("OAuth token response was not a JSON object")
+        data = self._response_json_dict(r, "OAuth token")
         access = data.get("access_token")
         if not access:
             err = data.get("error") or data.get("message") or "no access_token"
@@ -163,18 +175,13 @@ class Wallabag2Epub:
         self._dprint(params)
         query = "{}/api/entries.{ext}".format(self.url, ext=self.extension)
         self._dprint(query)
-        r = requests.get(
+        r = self._session.get(
             query,
             params,
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
-        try:
-            payload = r.json()
-        except ValueError as e:
-            raise WallabagApiError("Articles list response was not valid JSON") from e
-        if not isinstance(payload, dict):
-            raise WallabagApiError("Articles list response was not a JSON object")
+        payload = self._response_json_dict(r, "Articles list")
         embedded = payload.get("_embedded")
         if not isinstance(embedded, dict):
             raise WallabagApiError("Articles response missing or invalid '_embedded'")
@@ -198,7 +205,7 @@ class Wallabag2Epub:
             self.url, entry=article_id, ext=self.extension
         )
         self._dprint(query)
-        r = requests.get(
+        r = self._session.get(
             query,
             {"access_token": token},
             timeout=self.REQUEST_TIMEOUT_S,
@@ -224,7 +231,7 @@ class Wallabag2Epub:
             self.url, entry=article_id, ext=self.extension
         )
         self._dprint(query)
-        r = requests.patch(
+        r = self._session.patch(
             query,
             params,
             timeout=self.REQUEST_TIMEOUT_S,
