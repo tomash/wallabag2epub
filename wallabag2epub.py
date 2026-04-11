@@ -233,19 +233,21 @@ class Wallabag2Epub:
             token: OAuth access token
             article_id: Article ID
         """
-        params = {
-            "Authorization": "Bearer {}".format(token),
-            "access_token": token,
-            "archive": 1,
-            "starred": int(self.starred),
-        }
+        # Wallabag reads archive/starred from the request body (see
+        # EntryRestController::retrieveValueFromRequest — Symfony $request->request),
+        # not from the query string.
         query = "{}/api/entries/{entry}.{ext}".format(
             self.url, entry=article_id, ext=self.extension
         )
         self._dprint(query)
         r = self._session.patch(
             query,
-            params=params,
+            params={"access_token": token},
+            headers={"Authorization": "Bearer {}".format(token)},
+            data={
+                "archive": 1,
+                "starred": int(self.starred),
+            },
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()
@@ -422,19 +424,18 @@ class Wallabag2HtmlPandocEpub(Wallabag2Epub):
 
     def set_article_as_read(self, token: str, article_id: int) -> None:
         """Set the article as archived (read) via JSON API."""
-        params = {
-            "Authorization": "Bearer {}".format(token),
-            "access_token": token,
-            "archive": 1,
-            "starred": int(self.starred),
-        }
         query = "{}/api/entries/{entry}.{fmt}".format(
             self.url, entry=article_id, fmt=self.API_FORMAT
         )
         self._dprint(query)
         r = self._session.patch(
             query,
-            params=params,
+            params={"access_token": token},
+            headers={"Authorization": "Bearer {}".format(token)},
+            data={
+                "archive": 1,
+                "starred": int(self.starred),
+            },
             timeout=self.REQUEST_TIMEOUT_S,
         )
         r.raise_for_status()

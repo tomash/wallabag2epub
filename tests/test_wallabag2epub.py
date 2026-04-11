@@ -356,9 +356,12 @@ class TestSetArticleAsRead:
         mock_patch.assert_called_once()
         call_args = mock_patch.call_args
         assert "99" in call_args[0][0]
-        params = call_args.kwargs["params"]
-        assert params["archive"] == 1
-        assert params["starred"] == 1
+        assert call_args.kwargs["params"] == {"access_token": "token123"}
+        assert call_args.kwargs["headers"] == {
+            "Authorization": "Bearer token123",
+        }
+        assert call_args.kwargs["data"]["archive"] == 1
+        assert call_args.kwargs["data"]["starred"] == 1
         assert call_args.kwargs["timeout"] == client.REQUEST_TIMEOUT_S
 
 
