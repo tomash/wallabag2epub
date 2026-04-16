@@ -255,7 +255,8 @@ module Wallabag2epub
         title = article["title"] || "untitled"
         _dprint("\n Exporting … ", article["id"], title)
         content = export_article(token, article["id"])
-        filename = "#{_export_basename(title, article['id'])}.#{@extension}"
+        aid = article["id"]
+        filename = "#{aid}_#{_export_basename(title, aid)}.#{@extension}"
         File.binwrite(filename, content)
         exported_files << filename
         if @mark_as_read
