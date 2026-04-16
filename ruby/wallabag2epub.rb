@@ -175,8 +175,8 @@ module Wallabag2epub
       access
     end
 
-    def get_articles(token)
-      params = {
+    def _articles_list_params(token)
+      {
         "Authorization" => "Bearer #{token}",
         "access_token" => token,
         "archive" => 0,
@@ -188,6 +188,10 @@ module Wallabag2epub
         "tags" => "",
         "since" => 0
       }
+    end
+
+    def get_articles(token)
+      params = _articles_list_params(token)
       _dprint(params.inspect)
       query = "#{@url}/api/entries.#{entries_api_format}"
       _dprint(query)
@@ -232,6 +236,11 @@ module Wallabag2epub
       title.to_s.chars.select { |c| c.match?(/[[:alnum:]]/) || KEEP_CHARACTERS.include?(c) }.join.rstrip
     end
 
+    def _export_basename(title, article_id)
+      base = _sanitize_filename(title)
+      base.empty? ? "article_#{article_id}" : base
+    end
+
     def run
       _dprint("Getting a token…")
       token = get_token
@@ -246,7 +255,7 @@ module Wallabag2epub
         title = article["title"] || "untitled"
         _dprint("\n Exporting … ", article["id"], title)
         content = export_article(token, article["id"])
-        filename = "#{_sanitize_filename(title)}.#{@extension}"
+        filename = "#{_export_basename(title, article['id'])}.#{@extension}"
         File.binwrite(filename, content)
         exported_files << filename
         if @mark_as_read
