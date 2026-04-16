@@ -73,6 +73,11 @@ module Wallabag2epub
 
     attr_reader :url, :extension, :starred, :merge, :nb_articles, :mark_as_read
 
+    # Format suffix for /api/entries and PATCH /api/entries/:id (JSON list/update vs export format).
+    def entries_api_format
+      @extension
+    end
+
     def self.from_config_file(path = "wallabag2epub.login", debug: nil)
       infocon = YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
       new(
@@ -177,7 +182,7 @@ module Wallabag2epub
         "since" => 0
       }
       _dprint(params.inspect)
-      query = "#{@url}/api/entries.#{@extension}"
+      query = "#{@url}/api/entries.#{entries_api_format}"
       _dprint(query)
       r = _http_request(:GET, URI(query), params: params)
       _raise_unless_success(r, "Articles list")
@@ -200,7 +205,7 @@ module Wallabag2epub
     end
 
     def set_article_as_read(token, article_id)
-      query = "#{@url}/api/entries/#{article_id}.#{@extension}"
+      query = "#{@url}/api/entries/#{article_id}.#{entries_api_format}"
       _dprint(query)
       r = _http_request(
         :PATCH,
@@ -285,6 +290,10 @@ module Wallabag2epub
     end
 
     attr_accessor :epub_output, :book_title
+
+    def entries_api_format
+      API_FORMAT
+    end
 
     def self.from_config_file(path = "wallabag2epub.login", debug: nil)
       infocon = YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
@@ -397,51 +406,6 @@ module Wallabag2epub
         .encode("UTF-8")
     rescue Nokogiri::XML::SyntaxError => e
       raise WallabagApiError, "Wallabag XML export could not be parsed: #{e.message}", cause: e
-    end
-
-    def get_articles(token)
-      params = {
-        "Authorization" => "Bearer #{token}",
-        "access_token" => token,
-        "archive" => 0,
-        "starred" => starred ? 1 : 0,
-        "sort" => "created",
-        "order" => "desc",
-        "page" => 1,
-        "perPage" => @nb_articles,
-        "tags" => "",
-        "since" => 0
-      }
-      _dprint(params.inspect)
-      query = "#{@url}/api/entries.#{API_FORMAT}"
-      _dprint(query)
-      r = _http_request(:GET, URI(query), params: params)
-      _raise_unless_success(r, "Articles list")
-      payload = _response_json_object(r, "Articles list")
-      embedded = payload["_embedded"]
-      raise WallabagApiError, "Articles response missing or invalid '_embedded'" unless embedded.is_a?(Hash)
-
-      items = embedded["items"]
-      raise WallabagApiError, "Articles response missing or invalid '_embedded.items'" unless items.is_a?(Array)
-
-      payload
-    end
-
-    def set_article_as_read(token, article_id)
-      query = "#{@url}/api/entries/#{article_id}.#{API_FORMAT}"
-      _dprint(query)
-      r = _http_request(
-        :PATCH,
-        URI(query),
-        params: { "access_token" => token },
-        form: {
-          "archive" => "1",
-          "starred" => (starred ? "1" : "0")
-        },
-        headers: { "Authorization" => "Bearer #{token}" }
-      )
-      _raise_unless_success(r, "PATCH entry #{article_id}")
-      nil
     end
 
     def run
