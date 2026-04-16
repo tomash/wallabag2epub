@@ -35,6 +35,10 @@ require "yaml"
 module Wallabag2epub
   class WallabagApiError < RuntimeError; end
 
+  def self.parse_login_file(path)
+    YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
+  end
+
   class Wallabag2Epub
     KEEP_CHARACTERS = [" ", ".", "_"].freeze
     DEFAULT_NB_ARTICLES = 20
@@ -79,7 +83,10 @@ module Wallabag2epub
     end
 
     def self.from_config_file(path = "wallabag2epub.login", debug: nil)
-      infocon = YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
+      from_config_hash(Wallabag2epub.parse_login_file(path), debug: debug)
+    end
+
+    def self.from_config_hash(infocon, debug: nil)
       new(
         url: infocon.fetch("url"),
         user: infocon.fetch("user"),
@@ -296,7 +303,10 @@ module Wallabag2epub
     end
 
     def self.from_config_file(path = "wallabag2epub.login", debug: nil)
-      infocon = YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
+      from_config_hash(Wallabag2epub.parse_login_file(path), debug: debug)
+    end
+
+    def self.from_config_hash(infocon, debug: nil)
       epub_out = infocon["epub_output"] || infocon["epub_filename"] || "wallabag_html_export.epub"
       new(
         url: infocon.fetch("url"),
@@ -305,7 +315,7 @@ module Wallabag2epub
         client_id: infocon.fetch("client_id"),
         client_secret: infocon.fetch("client_secret"),
         starred: infocon.fetch("starred", true),
-        nb_articles: Integer(infocon.fetch("nb_articles", DEFAULT_NB_ARTICLES)),
+        nb_articles: Integer(infocon.fetch("nb_articles", Wallabag2Epub::DEFAULT_NB_ARTICLES)),
         epub_output: epub_out.to_s,
         book_title: infocon.fetch("book_title", "Wallabag Export").to_s,
         mark_as_read: infocon.fetch("mark_as_read", true),
