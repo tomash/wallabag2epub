@@ -21,20 +21,17 @@
 # Set environment variable ``WALLABAG2EPUB_DEBUG`` to ``1``, ``true``, ``yes``, or ``on`` for verbose logging.
 
 require "cgi"
-require "json"
-require "net/http"
 require "nokogiri"
 require "open3"
 require "optparse"
 require "shellwords"
 require "tempfile"
 require "timeout"
-require "uri"
 require "yaml"
 
-module Wallabag2epub
-  class WallabagApiError < RuntimeError; end
+require_relative "wallabag_api"
 
+module Wallabag2epub
   def self.parse_login_file(path)
     YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
   end
@@ -73,9 +70,17 @@ module Wallabag2epub
       @nb_articles = nb_articles
       @mark_as_read = mark_as_read
       @debug = debug.nil? ? self.class.debug_from_env : debug
+      @api = WallabagApi.new(
+        base_url: @url,
+        client_id: @client_id,
+        client_secret: @client_secret,
+        username: @user,
+        password: @password,
+        timeout: REQUEST_TIMEOUT_S
+      )
     end
 
-    attr_reader :url, :extension, :starred, :merge, :nb_articles, :mark_as_read
+    attr_reader :url, :extension, :starred, :merge, :nb_articles, :mark_as_read, :api
 
     # Format suffix for /api/entries and PATCH /api/entries/:id (JSON list/update vs export format).
     def entries_api_format
@@ -106,76 +111,6 @@ module Wallabag2epub
       puts(*args) if @debug
     end
 
-    def _auth_params
-      {
-        "username" => @user,
-        "password" => @password,
-        "client_id" => @client_id,
-        "client_secret" => @client_secret,
-        "grant_type" => "password"
-      }
-    end
-
-    def _response_json_object(response, what)
-      body = response.body.to_s
-      data = JSON.parse(body)
-      raise WallabagApiError, "#{what} response was not a JSON object" unless data.is_a?(Hash)
-
-      data
-    rescue JSON::ParserError => e
-      raise WallabagApiError, "#{what} response was not valid JSON", cause: e
-    end
-
-    def _http_request(method, uri, params: nil, form: nil, headers: {})
-      u = uri.is_a?(URI::Generic) ? uri : URI(uri)
-      u = u.dup
-      if params
-        q = URI.encode_www_form(params)
-        u.query = u.query ? "#{u.query}&#{q}" : q
-      end
-
-      klass = case method.to_s.upcase
-              when "GET" then Net::HTTP::Get
-              when "PATCH" then Net::HTTP::Patch
-              when "POST" then Net::HTTP::Post
-              else
-                raise ArgumentError, "unsupported method #{method}"
-              end
-
-      req = klass.new(u.request_uri)
-      headers.each { |k, v| req[k] = v }
-      if form
-        req.set_form_data(form)
-      end
-
-      Net::HTTP.start(u.host, u.port,
-                      use_ssl: u.scheme == "https",
-                      read_timeout: REQUEST_TIMEOUT_S,
-                      open_timeout: REQUEST_TIMEOUT_S) do |http|
-        http.request(req)
-      end
-    end
-
-    def _raise_unless_success(response, what)
-      code = response.code.to_i
-      return if code >= 200 && code < 300
-
-      raise WallabagApiError, "#{what} failed: HTTP #{response.code} #{response.message}"
-    end
-
-    def get_token
-      uri = URI("#{@url}/oauth/v2/token")
-      r = _http_request(:GET, uri, params: _auth_params)
-      _raise_unless_success(r, "OAuth token")
-      data = _response_json_object(r, "OAuth token")
-      access = data["access_token"]
-      unless access
-        err = data["error"] || data["message"] || "no access_token"
-        raise WallabagApiError, "OAuth token response contained no access_token: #{err}"
-      end
-      access
-    end
-
     def _articles_list_params(token)
       {
         "Authorization" => "Bearer #{token}",
@@ -191,14 +126,27 @@ module Wallabag2epub
       }
     end
 
+    def get_token
+      @api.access_token!
+    end
+
     def get_articles(token)
       params = _articles_list_params(token)
       _dprint(params.inspect)
       query = "#{@url}/api/entries.#{entries_api_format}"
       _dprint(query)
-      r = _http_request(:GET, URI(query), params: params)
-      _raise_unless_success(r, "Articles list")
-      payload = _response_json_object(r, "Articles list")
+      payload = @api.entries(
+        token,
+        format: entries_api_format,
+        archive: 0,
+        starred: starred,
+        sort: "created",
+        order: "desc",
+        page: 1,
+        per_page: @nb_articles,
+        tags: "",
+        since: 0
+      )
       embedded = payload["_embedded"]
       raise WallabagApiError, "Articles response missing or invalid '_embedded'" unless embedded.is_a?(Hash)
 
@@ -211,25 +159,21 @@ module Wallabag2epub
     def export_article(token, article_id)
       query = "#{@url}/api/entries/#{article_id}/export.#{@extension}"
       _dprint(query)
-      r = _http_request(:GET, URI(query), params: { "access_token" => token })
-      _raise_unless_success(r, "Export article #{article_id}")
-      r.body.b
+      @api.export_entry(token, article_id, format: @extension)
     end
 
     def set_article_as_read(token, article_id)
       query = "#{@url}/api/entries/#{article_id}.#{entries_api_format}"
       _dprint(query)
-      r = _http_request(
-        :PATCH,
-        URI(query),
-        params: { "access_token" => token },
-        form: {
+      @api.patch_entry(
+        token,
+        article_id,
+        {
           "archive" => "1",
           "starred" => (starred ? "1" : "0")
         },
-        headers: { "Authorization" => "Bearer #{token}" }
+        format: entries_api_format
       )
-      _raise_unless_success(r, "PATCH entry #{article_id}")
       nil
     end
 

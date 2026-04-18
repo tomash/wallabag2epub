@@ -8,8 +8,8 @@
 # - https://app.wallabag.it/api/doc/
 #
 # OAuth password and refresh flows use the same query-string style as the
-# official docs (`curl` example) and as `Wallabag2epub::Wallabag2Epub#get_token`
-# in `wallabag2epub.rb` (GET `/oauth/v2/token`).
+# official docs (`curl` example). `Wallabag2epub::Wallabag2Epub#get_token` delegates
+# to {#access_token!} (GET `/oauth/v2/token`).
 
 require "httparty"
 require "json"
@@ -112,6 +112,28 @@ module Wallabag2epub
       auth_get("/api/tags.#{format}", access_token)
     end
 
+    # GET `/api/tags.json` — same as {#tags}, but ensures the payload is a JSON array.
+    def tags_list(access_token)
+      data = tags(access_token)
+      raise WallabagApiError, "Tags list was not a JSON array" unless data.is_a?(Array)
+
+      data
+    end
+
+    # POST `/api/entries/{id}/tags.{format}` with form field ``tags`` (comma-separated), as Wallabag expects.
+    def add_entry_tags(access_token, entry_id, tags_csv, format: "json")
+      path = "/api/entries/#{entry_id}/tags.#{format}"
+      auth_post_form(path, access_token, { "tags" => tags_csv.to_s })
+    end
+
+    # GET `/export/tag_entries.epub` — bundled EPUB for all entries with the given tag **slug**.
+    def export_tag_entries_epub(access_token, tag_slug)
+      path = "/export/tag_entries.epub"
+      res = self.class.get(path, build_opts(access_token: access_token, query: { "tag" => tag_slug.to_s }, raw: true))
+      raise_unless_success!(res, "export tag_entries EPUB")
+      res.body.b
+    end
+
     # DELETE `/api/tags/{id}.{format}` — remove tag by id from all entries.
     def delete_tag(access_token, id, format: "json")
       auth_delete("/api/tags/#{id}.#{format}", access_token)
@@ -142,7 +164,9 @@ module Wallabag2epub
         "tags" => tags,
         "since" => since
       }
-      q["starred"] = starred.nil? ? "" : (starred ? 1 : 0)
+      unless starred.nil?
+        q["starred"] = starred ? 1 : 0
+      end
       q.merge!(stringify_keys(extra))
       auth_get("/api/entries.#{format}", access_token, query: q)
     end
@@ -251,6 +275,23 @@ module Wallabag2epub
 
     def auth_post(path, access_token, query: nil, body: nil)
       res = self.class.post(path, build_opts(access_token: access_token, query: query, body: body))
+      raise_unless_success!(res, path)
+      parse_json_if_json!(res, path)
+    end
+
+    def auth_post_form(path, access_token, form_hash)
+      q = { "access_token" => access_token }
+      res = self.class.post(
+        path,
+        base_uri: @base_url,
+        timeout: @timeout,
+        query: q,
+        headers: {
+          "Authorization" => "Bearer #{access_token}",
+          "Content-Type" => "application/x-www-form-urlencoded"
+        },
+        body: URI.encode_www_form(stringify_keys(form_hash))
+      )
       raise_unless_success!(res, path)
       parse_json_if_json!(res, path)
     end
