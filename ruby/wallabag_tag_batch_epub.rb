@@ -19,14 +19,17 @@
 # The combined EPUB is produced by Wallabag's export endpoint for tag views
 # (``/export/tag_entries.epub``), authenticated like other API calls.
 
-require_relative "wallabag2epub"
+require "yaml"
+
+require_relative "wallabag_api"
 
 module Wallabag2epub
-  #1) Build tag name ``export-YYYYMMDD_HHMM`` (local time).
+  # 1) Build tag name ``export-YYYYMMDD_HHMM`` (local time).
   # 2) Apply it to the N most recent entries (unread, ``archive=0``).
   # 3) Download a single EPUB containing all entries with that tag.
-  class WallabagTagBatchEpub < Wallabag2Epub
+  class WallabagTagBatchEpub
     EPUB_MAGIC = "PK\x03\x04".b.freeze
+    DEFAULT_NB_ARTICLES = 20
 
     def initialize(
       url:,
@@ -38,33 +41,39 @@ module Wallabag2epub
       tag_epub_output: "wallabag_tag_export.epub",
       recent_starred: :unset,
       mark_as_read: false,
-      debug: nil
+      debug: nil,
+      api: nil,
+      timeout: WallabagApi::DEFAULT_TIMEOUT
     )
-      super(
-        url: url,
-        user: user,
-        password: password,
-        client_id: client_id,
-        client_secret: client_secret,
-        extension: "epub",
-        starred: false,
-        merge: false,
-        nb_articles: nb_articles,
-        mark_as_read: mark_as_read,
-        debug: debug
-      )
+      @url = url.to_s.chomp("/")
+      @nb_articles = nb_articles
       @tag_epub_output = tag_epub_output.to_s
       @recent_starred = recent_starred
+      @mark_as_read = mark_as_read
+      @debug = debug.nil? ? self.class.debug_from_env : debug
+      @api = api || WallabagApi.new(
+        base_url: @url,
+        client_id: client_id,
+        client_secret: client_secret,
+        username: user,
+        password: password,
+        timeout: timeout
+      )
     end
 
-    attr_reader :tag_epub_output
+    attr_reader :tag_epub_output, :api
+
+    def self.debug_from_env
+      v = ENV.fetch("WALLABAG2EPUB_DEBUG", "").strip.downcase
+      %w[1 true yes on].include?(v)
+    end
 
     def self.timestamp_tag_label(time = Time.now)
       time.strftime("export-%Y%m%d_%H%M")
     end
 
     def self.from_config_file(path = "wallabag2epub.login", debug: nil)
-      from_config_hash(Wallabag2epub.parse_login_file(path), debug: debug)
+      from_config_hash(YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true), debug: debug)
     end
 
     def self.from_config_hash(infocon, debug: nil)
@@ -94,8 +103,8 @@ module Wallabag2epub
 
       _dprint("Tag label: #{label}")
 
-      token = get_token
-      payload = fetch_recent_entries_json(token)
+      token = @api.access_token!
+      payload = fetch_recent_entries(token)
       items = payload["_embedded"]["items"]
       if items.empty?
         _dprint("No articles to tag.")
@@ -107,20 +116,25 @@ module Wallabag2epub
 
         aid = article["id"]
         _dprint("Tagging entry #{aid} …")
-        post_entry_tags(token, aid, label)
+        @api.add_entry_tags(token, aid, label)
       end
 
       slug = resolve_tag_slug(token, label)
       _dprint("Resolved tag slug: #{slug}")
 
-      epub_bytes = download_tag_entries_epub(token, slug, label)
+      epub_bytes = download_combined_epub(token, slug, label)
       out_path = File.expand_path(@tag_epub_output)
       File.binwrite(out_path, epub_bytes)
       _dprint("Wrote #{out_path} (#{epub_bytes.bytesize} bytes)")
 
       if @mark_as_read
         items.each do |article|
-          set_article_as_read(token, article["id"])
+          @api.patch_entry(
+            token,
+            article["id"],
+            { "archive" => "1", "starred" => "0" },
+            format: "epub"
+          )
         end
       end
 
@@ -129,28 +143,31 @@ module Wallabag2epub
 
     private
 
-    def fetch_recent_entries_json(token)
-      params = {
-        "access_token" => token,
-        "archive" => 0,
-        "sort" => "created",
-        "order" => "desc",
-        "page" => 1,
-        "perPage" => @nb_articles,
-        "tags" => "",
-        "since" => 0
-      }
-      params["Authorization"] = "Bearer #{token}"
-      unless @recent_starred == :unset
-        params["starred"] = @recent_starred ? 1 : 0
-      end
+    def _dprint(*args)
+      puts(*args) if @debug
+    end
 
+    def starred_filter_for_entries
+      return nil if @recent_starred == :unset
+
+      !!@recent_starred
+    end
+
+    def fetch_recent_entries(token)
+      starred = starred_filter_for_entries
+      params = {
+        archive: 0,
+        sort: "created",
+        order: "desc",
+        page: 1,
+        per_page: @nb_articles,
+        tags: "",
+        since: 0,
+        starred: starred
+      }
       _dprint(params.inspect)
-      query = "#{@url}/api/entries.json"
-      _dprint(query)
-      r = _http_request(:GET, URI(query), params: params)
-      _raise_unless_success(r, "Articles list (JSON)")
-      payload = _response_json_object(r, "Articles list (JSON)")
+      _dprint("#{@url}/api/entries.json")
+      payload = @api.entries(token, format: "json", **params)
       embedded = payload["_embedded"]
       raise WallabagApiError, "Articles response missing or invalid '_embedded'" unless embedded.is_a?(Hash)
 
@@ -160,40 +177,9 @@ module Wallabag2epub
       payload
     end
 
-    def post_entry_tags(token, entry_id, tags_csv)
-      query = "#{@url}/api/entries/#{entry_id}/tags.json"
-      _dprint("#{query} tags=#{tags_csv.inspect}")
-      r = _http_request(
-        :POST,
-        URI(query),
-        params: { "access_token" => token },
-        form: { "tags" => tags_csv },
-        headers: { "Authorization" => "Bearer #{token}" }
-      )
-      _raise_unless_success(r, "POST tags for entry #{entry_id}")
-    end
-
-    def list_tags_json(token)
-      query = "#{@url}/api/tags.json"
-      r = _http_request(
-        :GET,
-        URI(query),
-        params: { "access_token" => token },
-        headers: { "Authorization" => "Bearer #{token}" }
-      )
-      _raise_unless_success(r, "List tags")
-      body = r.body.to_s
-      data = JSON.parse(body)
-      raise WallabagApiError, "Tags list was not a JSON array" unless data.is_a?(Array)
-
-      data
-    rescue JSON::ParserError => e
-      raise WallabagApiError, "Tags list response was not valid JSON", cause: e
-    end
-
     def resolve_tag_slug(token, label)
       want = label.to_s.downcase
-      list_tags_json(token).each do |row|
+      @api.tags_list(token).each do |row|
         next unless row.is_a?(Hash)
 
         next unless row["label"].to_s.downcase == want
@@ -206,20 +192,9 @@ module Wallabag2epub
       raise WallabagApiError, "Tag #{label.inspect} not found after assignment; check /api/tags.json"
     end
 
-    def download_tag_entries_epub(token, slug, label)
-      export_uri = URI("#{@url}/export/tag_entries.epub")
-      _dprint("GET #{export_uri} tag=#{slug}")
-      r = _http_request(
-        :GET,
-        export_uri,
-        params: {
-          "access_token" => token,
-          "tag" => slug
-        },
-        headers: { "Authorization" => "Bearer #{token}" }
-      )
-      _raise_unless_success(r, "Export tag_entries EPUB")
-      body = r.body.b
+    def download_combined_epub(token, slug, label)
+      _dprint("GET #{@url}/export/tag_entries.epub tag=#{slug}")
+      body = @api.export_tag_entries_epub(token, slug)
       return body if body.start_with?(EPUB_MAGIC)
 
       if body.lstrip.start_with?("{")
@@ -231,23 +206,19 @@ module Wallabag2epub
     end
 
     def download_entries_epub_via_api(token, label)
-      params = {
-        "access_token" => token,
-        "archive" => 0,
-        "sort" => "created",
-        "order" => "desc",
-        "page" => 1,
-        "perPage" => [@nb_articles, 100].max,
-        "tags" => label.to_s,
-        "since" => 0,
-        "Authorization" => "Bearer #{token}"
-      }
-      query = "#{@url}/api/entries.epub"
-      _dprint(query)
-      r = _http_request(:GET, URI(query), params: params)
-      _raise_unless_success(r, "GET /api/entries.epub")
-      body = r.body.b
-      return body if body.start_with?(EPUB_MAGIC)
+      _dprint("#{@url}/api/entries.epub")
+      body = @api.entries(
+        token,
+        format: "epub",
+        archive: 0,
+        sort: "created",
+        order: "desc",
+        page: 1,
+        per_page: [@nb_articles, 100].max,
+        tags: label.to_s,
+        since: 0
+      )
+      return body if body.is_a?(String) && body.start_with?(EPUB_MAGIC)
 
       raise WallabagApiError, "/api/entries.epub did not return EPUB data"
     end
