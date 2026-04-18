@@ -7,7 +7,8 @@
 # password, client_id, client_secret). Optional keys:
 #
 #   nb_articles: 20
-#   tag_epub_output: wallabag_tag_export.epub#   tag_batch_starred: true|false   # if omitted, recent list is not filtered by starred
+#   tag_epub_output: wallabag_tag_export.epub
+#   tag_batch_starred: true|false   # if omitted, recent list is not filtered by starred
 #   mark_as_read: false              # default false for this flow (no archive after export)
 #
 # Run from the ``ruby/`` directory:
@@ -15,7 +16,8 @@
 #   ruby wallabag_tag_batch_epub.rb
 #   ruby wallabag_tag_batch_epub.rb /path/to/wallabag2epub.login
 #
-# The combined EPUB is produced by Wallabag's export endpoint for tag views# (``/export/tag_entries.epub``), authenticated like other API calls.
+# The combined EPUB is produced by Wallabag's export endpoint for tag views
+# (``/export/tag_entries.epub``), authenticated like other API calls.
 
 require_relative "wallabag2epub"
 
