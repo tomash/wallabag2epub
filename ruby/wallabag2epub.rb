@@ -137,6 +137,7 @@ module Wallabag2epub
       klass = case method.to_s.upcase
               when "GET" then Net::HTTP::Get
               when "PATCH" then Net::HTTP::Patch
+              when "POST" then Net::HTTP::Post
               else
                 raise ArgumentError, "unsupported method #{method}"
               end
