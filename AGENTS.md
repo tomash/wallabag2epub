@@ -1,6 +1,15 @@
 # wallabag2epub
 
-See the workspace overview in `/agent/AGENTS.md` when working in the multi-repo cloud workspace.
+Multi-repo cloud workspace under `/agent/repos/`:
+
+| Repository | Path |
+|------------|------|
+| wallabag2epub | `repos/wallabag2epub` (this repo) |
+| epubrenamer | `repos/epubrenamer` |
+| ruby-epub-tools | `repos/ruby-epub-tools` |
+| **bookformer** | `repos/bookformer` — clone `https://github.com/tomash/bookformer` when available |
+
+If `repos/bookformer` is missing, run from `/agent`: `gh repo clone tomash/bookformer repos/bookformer` (requires the repo to exist and be visible to the cloud agent GitHub token).
 
 ## Cursor Cloud specific instructions
 
